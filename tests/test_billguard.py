@@ -246,7 +246,7 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(request.get_method(), 'POST')
             self.assertEqual(request.full_url, 'https://llm.example.com/v1/chat/completions')
             self.assertEqual(request.get_header('Authorization'), 'Bearer ' + credential)
-            self.assertEqual(timeout, 40)
+            self.assertEqual(timeout, 120.0)
             self.assertEqual(body['model'], 'unit-test-model')
             self.assertEqual(body['messages'][0]['role'], 'system')
             document = json.loads(body['messages'][1]['content'])['document']

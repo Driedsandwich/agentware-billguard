@@ -97,7 +97,13 @@ def message_from(raw):
                 or not isinstance(name, str) or not 0 < len(name) <= 128 or not isinstance(arguments, str)):
             raise ModelError('Malformed assistant tool call.')
         ids.add(call_id)
-        calls.append({'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': arguments}})
+        entry = {'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': arguments}}
+        extra = call.get('extra_content')
+        # Some providers (Gemini 3 via the OpenAI-compatible endpoint) attach a reasoning signature that must be
+        # sent back unchanged on the next turn. Keep it only if it is small JSON.
+        if isinstance(extra, dict) and len(json.dumps(extra)) <= 16384:
+            entry['extra_content'] = extra
+        calls.append(entry)
     message['tool_calls'] = calls
     return message
 
@@ -110,6 +116,10 @@ class LiveModel:
         self.input_rate = parse_rate('LLM_INPUT_USD_PER_MILLION')
         self.output_rate = parse_rate('LLM_OUTPUT_USD_PER_MILLION')
         self.opener = build_opener(ProxyHandler({}), NoRedirects())
+        try:
+            self.timeout = max(5.0, float(os.environ.get('LLM_TIMEOUT_SECONDS') or 120))
+        except ValueError:
+            self.timeout = 120.0
 
     def complete(self, messages, definitions):
         if not self.auth:
@@ -120,7 +130,7 @@ class LiveModel:
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.auth,
         })
         try:
-            with self.opener.open(request, timeout=40) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 raw = response.read(RESPONSE_LIMIT + 1)
         except HTTPError as error:
             error.close()
@@ -128,7 +138,7 @@ class LiveModel:
                 raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
             raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
         except (URLError, OSError, ValueError) as error:
-            raise ModelError('Chat completions request failed.') from error
+            raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
         if len(raw) > RESPONSE_LIMIT:
             raise ModelError('Chat completions response exceeded 2 MiB.')
         try:

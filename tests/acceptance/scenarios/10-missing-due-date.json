@@ -1,0 +1,14 @@
+{
+  "type": "bill",
+  "vendor_id": "v-internet",
+  "vendor_name": "Lanternet Broadband",
+  "contact": "billing@internet.example.com",
+  "bill_number": "LB-2611-341",
+  "period": "2026-11",
+  "currency": "USD",
+  "line_items": [
+    {"description": "Internet service", "amount": 52.00}
+  ],
+  "total": 52.00,
+  "bank_account": "TEST-INTERNET-3303"
+}

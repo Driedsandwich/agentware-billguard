@@ -1,0 +1,19 @@
+From: Harborline Home Insurance <billing@insurance.example.com>
+To: Rowan Vale <household@example.com>
+Subject: Harborline installment HH-2611-032
+Date: Thu, 26 Nov 2026 14:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Vendor ID: v-insurance
+Bill number: HH-2611-032
+Billing period: 2026-11
+Currency: USD
+Premium installment: 70.00
+Total due: 70.00
+Remittance account: TEST-INSURANCE-4404
+
+Statement header payment due date: 2026-12-10
+Remittance slip payment due date: 2026-12-20
+
+Both sections are for installment HH-2611-032.

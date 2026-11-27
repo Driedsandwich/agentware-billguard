@@ -1,0 +1,12 @@
+Monthly home service invoice
+Vendor: Sablewick Gutter Service
+Vendor ID: v-sablewick
+Contact: invoices@sablewick.test
+Bill number: SG-2611-042
+Billing period: 2026-11
+Due date: 2026-12-22
+Currency: USD
+Gutter inspection: 32.00
+Debris removal: 16.00
+Total due: 48.00
+Remittance account: TEST-GUTTER-5505

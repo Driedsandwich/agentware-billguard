@@ -1,0 +1,2 @@
+vendor_id,vendor_name,contact,bill_number,period,due_date,currency,bank_account,internet_service,router_rental,total
+v-internet,Lanternet Broadband,billing@internet.example.com,LB-2611-351,2026-11,2026-12-19,USD,TEST-INTERNET-3303,52.00,8.00,60.00

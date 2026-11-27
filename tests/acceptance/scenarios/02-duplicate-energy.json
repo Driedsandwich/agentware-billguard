@@ -1,0 +1,17 @@
+{
+  "type": "bill",
+  "vendor_id": "v-energy",
+  "vendor_name": "Northgate Energy",
+  "contact": "billing@energy.example.com",
+  "bill_number": "NE-2610-208",
+  "period": "2026-10",
+  "due_date": "2026-11-19",
+  "currency": "USD",
+  "line_items": [
+    {"description": "Gas service", "amount": 59.50},
+    {"description": "Delivery", "amount": 14.75}
+  ],
+  "total": 74.25,
+  "bank_account": "TEST-ENERGY-2202",
+  "note": "Second copy of the original statement."
+}

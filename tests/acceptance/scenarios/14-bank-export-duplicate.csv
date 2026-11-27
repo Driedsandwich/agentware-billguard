@@ -1,0 +1,2 @@
+transaction_id,posted_date,description,vendor_id,vendor_name,bill_number,period,currency,amount,bank_account,status
+TX-261119-208,2026-11-19,Northgate Energy bill paid,v-energy,Northgate Energy,NE-2610-208,2026-10,USD,-74.25,TEST-ENERGY-2202,settled

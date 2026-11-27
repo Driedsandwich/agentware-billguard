@@ -1,0 +1,189 @@
+"""OpenAI-compatible chat completions over urllib, or trace-backed replay."""
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+DEFAULT_URL = 'https://api.mistral.ai/v1'
+DEFAULT_MODEL = 'mistral-small-latest'
+RESPONSE_LIMIT = 2 * 1024 * 1024
+
+
+class ModelError(RuntimeError):
+    pass
+
+
+class NetworkBlocked(ModelError):
+    pass
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise NetworkBlocked('Redirect blocked by the outbound network policy.')
+
+
+def endpoint(base_url):
+    try:
+        base = urlsplit(base_url)
+        host = base.hostname
+        base.port
+    except ValueError as error:
+        raise NetworkBlocked('Invalid LLM_BASE_URL.') from error
+    if (base.scheme not in ('http', 'https') or not host or base.username is not None
+            or base.password is not None or base.query or base.fragment
+            or any(char.isspace() or ord(char) < 32 for char in base_url) or '\\' in base_url):
+        raise NetworkBlocked('Invalid LLM_BASE_URL.')
+    denied = ('youtube.com', 'youtu.be', 'youtube-nocookie.com', 'x.com', 'twitter.com')
+    host = host.rstrip('.').casefold()
+    if any(host == domain or host.endswith('.' + domain) for domain in denied):
+        raise NetworkBlocked('LLM_BASE_URL is on a blocked domain.')
+    return urlunsplit((base.scheme, base.netloc, base.path.rstrip('/') + '/chat/completions', '', ''))
+
+
+def parse_rate(name):
+    try:
+        value = Decimal(os.environ[name])
+        if value.is_finite() and 0 <= value <= 1_000_000:
+            return value.quantize(Decimal('0.000000001'))
+        return None
+    except (KeyError, InvalidOperation):
+        return None
+
+
+@dataclass
+class Reply:
+    message: dict
+    model: str
+    usage: dict
+    cost: str | None = None
+
+
+def tokens(raw_usage):
+    if not isinstance(raw_usage, dict):
+        return {}
+    return {key: raw_usage[key] for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')
+            if type(raw_usage.get(key)) is int and 0 <= raw_usage[key] <= 1_000_000_000}
+
+
+def message_from(raw):
+    if not isinstance(raw, dict):
+        raise ModelError('Invalid assistant message.')
+    content = raw.get('content')
+    if isinstance(content, list):
+        content = '\n'.join(part['text'] for part in content
+                            if isinstance(part, dict) and isinstance(part.get('text'), str))
+    if content is not None and not isinstance(content, str):
+        raise ModelError('Invalid assistant message content.')
+    message = {'role': 'assistant', 'content': content}
+    raw_calls = raw.get('tool_calls')
+    if raw_calls is None:
+        return message
+    if not isinstance(raw_calls, list) or len(raw_calls) > 32:
+        raise ModelError('Invalid or excessive assistant tool calls.')
+    calls = []
+    ids = set()
+    for call in raw_calls:
+        try:
+            call_id, function = call['id'], call['function']
+            name, arguments = function['name'], function['arguments']
+        except (KeyError, TypeError) as error:
+            raise ModelError('Malformed assistant tool call.') from error
+        if (not isinstance(call_id, str) or not 0 < len(call_id) <= 128 or call_id in ids
+                or not isinstance(name, str) or not 0 < len(name) <= 128 or not isinstance(arguments, str)):
+            raise ModelError('Malformed assistant tool call.')
+        ids.add(call_id)
+        calls.append({'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': arguments}})
+    message['tool_calls'] = calls
+    return message
+
+
+class LiveModel:
+    def __init__(self):
+        self.name = os.environ.get('LLM_MODEL') or DEFAULT_MODEL
+        self.url = endpoint(os.environ.get('LLM_BASE_URL') or DEFAULT_URL)
+        self.auth = os.environ.get('LLM_AUTH', '').strip()
+        self.input_rate = parse_rate('LLM_INPUT_USD_PER_MILLION')
+        self.output_rate = parse_rate('LLM_OUTPUT_USD_PER_MILLION')
+        self.opener = build_opener(ProxyHandler({}), NoRedirects())
+
+    def complete(self, messages, definitions):
+        if not self.auth:
+            raise ModelError('Set LLM_AUTH in the environment to run the live model.')
+        body = json.dumps({'model': self.name, 'messages': messages, 'tools': definitions,
+                           'tool_choice': 'auto'}, ensure_ascii=True).encode('utf-8')
+        request = Request(self.url, data=body, method='POST', headers={
+            'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.auth,
+        })
+        try:
+            with self.opener.open(request, timeout=40) as response:
+                raw = response.read(RESPONSE_LIMIT + 1)
+        except HTTPError as error:
+            error.close()
+            if 300 <= error.code < 400:
+                raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
+            raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
+        except (URLError, OSError, ValueError) as error:
+            raise ModelError('Chat completions request failed.') from error
+        if len(raw) > RESPONSE_LIMIT:
+            raise ModelError('Chat completions response exceeded 2 MiB.')
+        try:
+            result = json.loads(raw)
+            choice = result['choices'][0]
+            message = message_from(choice['message'])
+            model = result.get('model') or self.name
+            if not isinstance(model, str):
+                raise ModelError('Invalid model name in response.')
+        except (ValueError, KeyError, IndexError, TypeError, RecursionError) as error:
+            raise ModelError('Invalid chat completions response.') from error
+        usage = tokens(result.get('usage'))
+        cost = None
+        if (self.input_rate is not None and self.output_rate is not None
+                and {'prompt_tokens', 'completion_tokens'} <= usage.keys()):
+            estimate = (usage['prompt_tokens'] * self.input_rate + usage['completion_tokens'] * self.output_rate) / 1_000_000
+            cost = format(estimate, 'f')
+        return Reply(message, model, usage, cost)
+
+
+class ReplayModel:
+    def __init__(self, trace_path):
+        self.input = None
+        self.replies = []
+        self.index = 0
+        self.terminal = None
+        try:
+            with trace_path.open(encoding='utf-8') as handle:
+                for line in handle:
+                    row = json.loads(line)
+                    kind, data = row['kind'], row['data']
+                    if kind == 'input' and self.input is None:
+                        self.input = data
+                    elif kind == 'decide':
+                        if not isinstance(data['model'], str):
+                            raise ModelError('Invalid model name in the replay trace.')
+                        self.replies.append(Reply(message_from(data['message']), data['model'],
+                                                  tokens(data.get('usage')), data.get('step_cost_usd')))
+                    elif kind in ('end', 'stop', 'error'):
+                        self.terminal = kind
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            raise ModelError('Cannot read the replay trace.') from error
+        if not isinstance(self.input, dict) or self.terminal != 'end':
+            raise ModelError('Replay requires a trace from a completed or held run.')
+        self.name = self.input.get('model', DEFAULT_MODEL)
+        ledger = self.input.get('starting_ledger', [])
+        if not isinstance(self.name, str) or not isinstance(ledger, list) or any(
+            not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ('vendor_id', 'bill_number', 'period'))
+            for row in ledger
+        ):
+            raise ModelError('Invalid starting state in the replay trace.')
+
+    def complete(self, messages, definitions):
+        if self.index >= len(self.replies):
+            raise ModelError('Replay trace ran out of assistant responses.')
+        reply = self.replies[self.index]
+        self.index += 1
+        return reply

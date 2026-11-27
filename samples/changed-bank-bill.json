@@ -1,0 +1,15 @@
+{
+  "vendor": {"id": "v-energy", "name": "Northgate Energy", "contact": "billing@energy.example.com"},
+  "bill_number": "NE-2026-11",
+  "billing_period": "2026-11",
+  "due_date": "2026-12-16",
+  "bank_account": "0000009991",
+  "currency": "USD",
+  "line_items": [
+    {"description": "Electricity usage", "amount": "79.20"},
+    {"description": "Service charge", "amount": "21.50"}
+  ],
+  "subtotal": "100.70",
+  "tax": "7.05",
+  "total": "107.75"
+}

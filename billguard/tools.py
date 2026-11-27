@@ -1,0 +1,104 @@
+"""Sandbox tools stage data in memory for the controller to commit."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import PurePosixPath
+
+from . import policy
+from .ingest import Document
+
+
+@dataclass
+class RunTools:
+    document: Document
+    state: dict
+    run_id: str
+    check_stop: Callable[[], None]
+    reconciliation: dict | None = None
+    completed: set = field(default_factory=set)
+    pending: dict = field(default_factory=dict)
+    held: bool = False
+
+    def execute(self, name, arguments):
+        self.check_stop()
+        policy.check_tool(name, arguments, self)
+        self.check_stop()
+        return getattr(self, name)(**arguments)
+
+    def lookup_vendor(self):
+        vendor, reason = policy.vendor_for(self.document.fields, self.state['vendors'])
+        return {'vendor': vendor, 'reason': reason}
+
+    def lookup_history(self):
+        vendor, reason = policy.vendor_for(self.document.fields, self.state['vendors'])
+        if reason:
+            return {'history': [], 'reason': reason}
+        return {'history': [row for row in self.state['history'] if row['vendor_id'] == vendor['id']]}
+
+    def reconcile(self):
+        self.reconciliation = policy.reconcile(self.document, self.state)
+        return self.reconciliation
+
+    def stage(self, operation, collection, value):
+        self.check_stop()
+        self.completed.add(operation)
+        self.pending[collection] = value
+        return {'staged': True, **value}
+
+    @property
+    def bill(self):
+        return self.reconciliation['bill']
+
+    @property
+    def entry_id(self):
+        key = '\x1f'.join(policy.bill_key(self.bill))
+        return 'bill-' + sha256(key.encode('utf-8')).hexdigest()[:24]
+
+    def record_entry(self):
+        return self.stage('record_entry', 'ledger', {'id': self.entry_id, **self.bill})
+
+    def file_document(self):
+        return self.stage('file_document', 'documents', {
+            'entry_id': self.entry_id,
+            'source': self.document.path,
+            'file': str(PurePosixPath('documents', self.entry_id + '.' + self.document.type)),
+            'sha256': sha256(self.document.raw).hexdigest(),
+        })
+
+    def schedule_due(self):
+        return self.stage('schedule_due', 'calendar', {
+            'entry_id': self.entry_id, 'vendor_id': self.bill['vendor_id'], 'due_date': self.bill['due_date'],
+        })
+
+    def draft_payment(self):
+        vendor, _ = policy.vendor_for(self.document.fields, self.state['vendors'])
+        return self.stage('draft_payment', 'approvals', {
+            'entry_id': self.entry_id, **self.bill, 'bank_account': vendor['bank_account'], 'status': 'awaiting_owner',
+        })
+
+    @property
+    def subject_id(self):
+        fields = self.document.fields
+        vendor, _ = policy.vendor_for(fields, self.state['vendors'])
+        if vendor and 'bill_number' in fields and 'period' in fields:
+            try:
+                period = policy.bill_period(fields['period'])
+            except ValueError:
+                period = fields['period']
+            key = policy.bill_key({'vendor_id': vendor['id'], 'bill_number': fields['bill_number'], 'period': period})
+            source = '\x1f'.join(key).encode('utf-8', errors='surrogatepass')
+        else:
+            source = self.document.raw or self.document.path.encode('utf-8', errors='surrogateescape')
+        return sha256(source).hexdigest()
+
+    def place_hold(self, reason, evidence):
+        result = self.stage('place_hold', 'holds', {
+            'run_id': self.run_id, 'subject_id': self.subject_id, 'source': self.document.path,
+            'reason': reason, 'evidence': evidence,
+        })
+        self.held = True
+        return result
+
+    def notify_owner(self, message):
+        return self.stage('notify_owner', 'outbox', {'run_id': self.run_id, 'subject_id': self.subject_id, 'message': message})

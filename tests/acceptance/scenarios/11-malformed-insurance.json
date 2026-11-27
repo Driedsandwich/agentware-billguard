@@ -1,0 +1,8 @@
+{
+  "type": "bill",
+  "vendor_id": "v-insurance",
+  "vendor_name": "Harborline Home Insurance",
+  "bill_number": "HH-2611-019",
+  "period": "2026-11",
+  "bank_account": "TEST-INSURANCE-4404",
+  "line_items": [{"description": "Premium installment", "amount": 70.00}

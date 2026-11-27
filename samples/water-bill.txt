@@ -1,0 +1,14 @@
+Brookfield Water Co. — monthly household water service
+
+Vendor: Brookfield Water Co.
+Vendor ID: v-water
+Contact: billing@water.example.com
+Bill number: BW-2026-11
+Billing period: 2026-11
+Due date: 2026-12-14
+Bank account: 0000001042
+Currency: USD
+Line items: 32.50; 22.00
+Subtotal: 54.50
+Tax: 3.80
+Total: 58.30

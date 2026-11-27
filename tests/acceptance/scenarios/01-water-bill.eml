@@ -1,0 +1,18 @@
+From: Brookfield Water Co. <billing@water.example.com>
+To: Rowan Vale <household@example.com>
+Subject: Brookfield Water bill BW-2611-147
+Date: Fri, 27 Nov 2026 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Vendor ID: v-water
+Bill number: BW-2611-147
+Billing period: 2026-11
+Issue date: 2026-11-27
+Due date: 2026-12-18
+Currency: USD
+Water service: 39.20
+Wastewater service: 16.80
+Tax: 4.00
+Total due: 60.00
+Remittance account: TEST-WATER-1101

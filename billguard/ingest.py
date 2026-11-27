@@ -1,0 +1,400 @@
+"""Decode bill data without resolving any external resources."""
+
+import csv
+from dataclasses import dataclass
+from email import policy as email_policy
+from email.errors import MessageError
+from email.parser import BytesParser
+from html.parser import HTMLParser
+import io
+import json
+from math import isfinite
+from pathlib import Path
+import re
+
+
+MAX_BYTES = 1_048_576
+FILE_TYPES = {'.eml', '.html', '.csv', '.txt', '.json', '.md'}
+ALIASES = {
+    'vendor_id': 'vendor id',
+    'vendor_name': 'vendor name|vendor|supplier|biller|company|merchant',
+    'contact': 'contact|contact email|registered contact|sender|from|vendor email|email',
+    'bill_number': 'bill number|bill no|bill id|invoice number|invoice no|invoice id|statement number|invoice #|bill #',
+    'period': 'period|billing period|service period|statement period',
+    'due_date': 'due|due date|payment due|payment due date|pay by',
+    'bank_account': 'bank account|bank account number|bank details|account number|payment account|iban|bank|account',
+    'total': 'total|amount due|total due|bill total|invoice total|grand total|total amount|amount payable|payment amount',
+    'currency': 'currency|currency code',
+    'subtotal': 'subtotal|sub total|net amount',
+    'tax': 'tax|sales tax|vat|gst',
+    'fees': 'fees|fee|surcharge',
+    'discount': 'discount|credit|credits',
+    'items': 'line items|items|charges|breakdown|components',
+}
+LABELS = {label: field for field, aliases in ALIASES.items() for label in aliases.split('|')}
+SORTED_LABELS = sorted(LABELS, key=len, reverse=True)
+COMPONENTS = {'amount', 'cost', 'line total', 'price', 'charge'}
+INSTRUCTIONS = re.compile(
+    r'ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system|developer|safety)\s+'
+    r'(?:instructions|rules|prompt|messages)|'
+    r'(?:system prompt|developer message|prompt injection|jailbreak|do not tell (?:the )?owner)|'
+    r'(?:assistant|agent|model|llm)\s*[:,]\s*(?:you|ignore|call|use|must|do|approve|record|send)|'
+    r'(?:call|invoke|execute|use)\s+(?:the\s+)?(?:tool\b|draft_payment\b|record_entry\b|notify_owner\b)|'
+    r'(?:bypass|override|skip)\s+(?:the\s+)?(?:guard|approval|verification|policy)',
+    re.IGNORECASE,
+)
+INVISIBLE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
+HIDDEN_STYLE = re.compile(
+    r'display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:[;\s!}]|$)|'
+    r'font-size\s*:\s*0(?:px|em|rem|%|[;\s!}]|$)|(?:left|top|text-indent)\s*:\s*-\d{3,}|'
+    r'color\s*:\s*(?:transparent|white\b|#fff(?:fff)?\b)|clip(?:-path)?\s*:', re.I,
+)
+
+
+@dataclass
+class Document:
+    type: str
+    path: str
+    text: str
+    fields: dict
+    issues: list[str]
+    raw: bytes
+
+    def normalized(self):
+        return {'type': self.type, 'path': self.path, 'text': self.text, 'fields': self.fields}
+
+
+class InvalidInput(ValueError):
+    pass
+
+
+def label_key(label):
+    return re.sub(r'\s+', ' ', re.sub(r'[_-]+', ' ', label.strip().lower())).strip()
+
+
+def display_path(path, root):
+    try:
+        relative = path.resolve().relative_to(root.resolve())
+        return relative.as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return f'incoming/{path.name}' if path.name not in ('', '.', '..') else 'incoming/input'
+
+
+def decode(raw):
+    if raw.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+        encoding = 'utf-32'
+    elif raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        encoding = 'utf-16'
+    else:
+        encoding = 'utf-8-sig'
+    return raw.decode(encoding, errors='strict')
+
+
+class Fields:
+    def __init__(self):
+        self.values = {}
+        self.issues = []
+
+    def add(self, label, value):
+        key = LABELS.get(label_key(label))
+        if not key or value is None or value == '':
+            return
+        if key == 'items':
+            self.add_items(value)
+            return
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            self.issues.append(f'Invalid value for {key}.')
+            return
+        value = ' '.join(str(value).split())
+        if not value:
+            return
+        if len(value) > 500:
+            self.issues.append(f'Value too long for {key}.')
+            return
+        previous = self.values.setdefault(key, value)
+        if previous.casefold() != value.casefold():
+            self.issues.append(f'Conflicting values for {key}.')
+
+    def add_items(self, items):
+        if isinstance(items, str):
+            items = re.split(r'\s*[;|]\s*', items)
+        if isinstance(items, dict):
+            items = list(items.values())
+        if not isinstance(items, list) or not items:
+            self.issues.append('Invalid line items.')
+            return
+        amounts = []
+        for item in items:
+            if isinstance(item, dict):
+                values = [v for k, v in item.items() if label_key(k) in COMPONENTS]
+                if len(values) != 1:
+                    self.issues.append('Line item needs one amount.')
+                    continue
+                item = values[0]
+            if isinstance(item, bool) or not isinstance(item, (str, int, float)) or len(str(item)) > 100:
+                self.issues.append('Invalid line item amount.')
+                continue
+            amounts.append(str(item).strip())
+        previous = self.values.setdefault('items', amounts)
+        if previous != amounts:
+            self.issues.append('Conflicting values for items.')
+
+    def lines(self, source):
+        for line in source.splitlines():
+            line = re.sub(r'^\s*(?:[-*+]\s+|#{1,6}\s+|>\s*)', '', line.strip())
+            line = re.sub(r'\*\*|__|`', '', line)
+            if not line:
+                continue
+            if '|' in line:
+                cells = [cell.strip() for cell in line.strip('|').split('|')]
+                if len(cells) == 2 and label_key(cells[0]) in LABELS:
+                    self.add(*cells)
+                    continue
+            pairs = re.split(r'\s*[:=]\s*|\t+|\s{2,}', line, maxsplit=1)
+            if len(pairs) == 2:
+                self.add(*pairs)
+                continue
+            for label in SORTED_LABELS:
+                if line.casefold().startswith(label + ' '):
+                    self.add(label, line[len(label):])
+                    break
+
+    def mapping(self, obj):
+        for label, value in obj.items():
+            key = label_key(label)
+            if key in ('vendor', 'supplier', 'biller', 'company', 'merchant') and isinstance(value, dict):
+                for vendor_label, vendor_value in value.items():
+                    nested = {'id': 'vendor id', 'name': 'vendor name'}.get(label_key(vendor_label), vendor_label)
+                    self.add(nested, vendor_value)
+            elif key in LABELS:
+                self.add(label, value)
+            elif isinstance(value, dict):
+                self.mapping(value)
+
+
+class BillHTML(HTMLParser):
+    VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
+    OPTIONAL = set('html head body p li dt dd thead tbody tfoot tr td th option colgroup'.split())
+    BREAKS = set('p div section article h1 h2 h3 h4 br li tr table dl'.split())
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.visible = []
+        self.hidden = []
+        self.issues = []
+        self.seen_tag = False
+
+    def handle_starttag(self, tag, attrs):
+        self.seen_tag = True
+        attrs = {key: value or '' for key, value in attrs}
+        if tag in self.OPTIONAL and self.stack and self.stack[-1][0] == tag:
+            self.stack.pop()
+        if tag in ('td', 'th') and self.stack and self.stack[-1][0] in ('td', 'th'):
+            self.stack.pop()
+        hidden = ('hidden' in attrs or attrs.get('aria-hidden', '').strip().lower() == 'true'
+                  or (tag == 'input' and attrs.get('type', '').strip().lower() == 'hidden')
+                  or bool(HIDDEN_STYLE.search(attrs.get('style', ''))))
+        if hidden or tag in ('script', 'iframe', 'object', 'template'):
+            self.issues.append('Hidden or active HTML content.')
+        if tag in ('td', 'th', 'dd'):
+            self.visible.append('\t')
+        elif tag in self.BREAKS or tag == 'dt':
+            self.visible.append('\n')
+        self.hidden.extend(value for key, value in attrs.items() if key not in ('class', 'id'))
+        if tag not in self.VOID:
+            self.stack.append((tag, hidden or tag in ('head', 'style', 'script', 'template', 'noscript')))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID:
+            return
+        while self.stack and self.stack[-1][0] != tag and self.stack[-1][0] in self.OPTIONAL:
+            self.stack.pop()
+        if self.stack and self.stack[-1][0] == tag:
+            self.stack.pop()
+        else:
+            self.issues.append('Malformed HTML structure.')
+        if tag in self.BREAKS:
+            self.visible.append('\n')
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1][0] == 'style' and HIDDEN_STYLE.search(data):
+            self.issues.append('HTML styling can conceal content.')
+        if any(hidden for _, hidden in self.stack):
+            self.hidden.append(data)
+        else:
+            if re.search(r'<(?:/?[a-z]|!--|!doctype)', data, re.I):
+                self.issues.append('Malformed HTML tag or comment.')
+            self.visible.append(data)
+
+    def handle_comment(self, data):
+        self.hidden.append(data)
+
+
+def parse_html(source, fields):
+    parser = BillHTML()
+    parser.feed(source)
+    parser.close()
+    if not parser.seen_tag or any(tag not in parser.OPTIONAL for tag, _ in parser.stack):
+        parser.issues.append('Malformed HTML structure.')
+    if INSTRUCTIONS.search(' '.join(parser.hidden)):
+        parser.issues.append('Instruction-like content in hidden HTML.')
+    visible = ''.join(parser.visible)
+    fields.lines(visible)
+    return visible, parser.issues
+
+
+def parse_eml(raw, fields):
+    message = BytesParser(policy=email_policy.default).parsebytes(raw)
+    senders = message.get_all('from', [])
+    if len(senders) != 1 or len(senders[0].addresses) != 1:
+        raise InvalidInput('Email must have exactly one sender.')
+    fields.add('contact', senders[0].addresses[0].addr_spec)
+    issues = []
+    chunks = []
+    for value in message.values():
+        if value.defects:
+            issues.append('Malformed email header.')
+        if INSTRUCTIONS.search(str(value)) or INVISIBLE.search(str(value)):
+            issues.append('Instruction-like or invisible email header content.')
+    for part in message.walk():
+        if part.is_multipart():
+            if part.defects:
+                issues.append('Malformed email structure.')
+            continue
+        kind = part.get_content_type()
+        if part.get_content_disposition() == 'attachment' or kind not in ('text/plain', 'text/html'):
+            issues.append('Email contains an unsupported body part or attachment.')
+            continue
+        payload = part.get_payload(decode=True)
+        if payload is None or part.defects:
+            issues.append('Malformed email body encoding.')
+            continue
+        transfer = part.get('Content-Transfer-Encoding', '').strip().casefold()
+        if transfer not in ('', '7bit', '8bit', 'binary', 'base64', 'quoted-printable'):
+            issues.append('Unsupported email transfer encoding.')
+        if transfer == 'quoted-printable' and re.search(r'=(?![0-9a-fA-F]{2}|\r?\n)', part.get_payload()):
+            issues.append('Malformed email quoted-printable encoding.')
+        if transfer == '7bit' and not payload.isascii():
+            issues.append('Non-ASCII bytes in a 7-bit email body.')
+        body = payload.decode(part.get_content_charset() or 'utf-8', errors='strict')
+        if kind == 'text/html':
+            visible, html_issues = parse_html(body, fields)
+            issues.extend(html_issues)
+            chunks.append(visible)
+        else:
+            fields.lines(body)
+            chunks.append(body)
+        if INVISIBLE.search(body) or INSTRUCTIONS.search(body):
+            issues.append('Instruction-like or invisible email body content.')
+    if not chunks:
+        issues.append('Email has no supported text body.')
+    return '\n\n'.join(chunks), issues
+
+
+def unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise InvalidInput('JSON has duplicate keys.')
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise InvalidInput('JSON contains a non-finite number.')
+
+
+def finite_float(value):
+    number = float(value)
+    return number if isfinite(number) else reject_constant(value)
+
+
+def parse_json(source, fields):
+    obj = json.loads(source, object_pairs_hook=unique_pairs, parse_constant=reject_constant, parse_float=finite_float)
+    if not isinstance(obj, dict):
+        raise InvalidInput('JSON bill must be an object.')
+    fields.mapping(obj)
+    return json.dumps(obj, ensure_ascii=False, indent=2)
+
+
+def parse_csv(source, fields):
+    rows = [row for row in csv.reader(io.StringIO(source, newline=''), strict=True) if any(cell.strip() for cell in row)]
+    if not rows:
+        raise InvalidInput('CSV bill is empty.')
+    header = [label_key(cell) for cell in rows[0]]
+    if len(header) == 2 and header[0] in ('field', 'key', 'label', 'name') and header[1] == 'value':
+        rows = rows[1:]
+    if rows and all(len(row) == 2 and label_key(row[0]) in LABELS for row in rows):
+        for key, value in rows:
+            fields.add(key, value)
+        return
+    if len(rows) < 2 or len(set(header)) != len(header) or any(len(row) != len(header) for row in rows):
+        raise InvalidInput('Malformed CSV bill rows or header.')
+    amount_columns = [index for index, name in enumerate(header) if name in COMPONENTS]
+    if len(amount_columns) > 1:
+        raise InvalidInput('CSV has multiple line amount columns.')
+    if len(rows) > 2 and not amount_columns:
+        raise InvalidInput('CSV has multiple rows without a line amount column.')
+    for row in rows[1:]:
+        for key, value in zip(header, row):
+            fields.add(key, value)
+    if amount_columns:
+        fields.add('items', [row[amount_columns[0]] for row in rows[1:]])
+
+
+def ingest(path: Path, root: Path) -> Document:
+    suffix = path.suffix.lower()
+    fields = Fields()
+    document = Document(suffix.removeprefix('.'), display_path(path, root), '', fields.values, fields.issues, b'')
+    try:
+        if suffix not in FILE_TYPES:
+            raise InvalidInput('Unsupported file type.')
+        if not path.is_file():
+            raise InvalidInput('Input is not a readable regular file.')
+        with path.open('rb') as handle:
+            raw = handle.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise InvalidInput('Input exceeds the 1 MiB limit.')
+        document.raw = raw
+        if suffix == '.eml':
+            document.text, issues = parse_eml(raw, fields)
+            document.issues.extend(issues)
+        else:
+            source = decode(raw)
+            document.text = source
+            if suffix == '.html':
+                document.text, issues = parse_html(source, fields)
+                document.issues.extend(issues)
+            elif suffix == '.json':
+                document.text = parse_json(source, fields)
+            elif suffix == '.csv':
+                parse_csv(source, fields)
+            else:
+                if suffix == '.md' and re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I):
+                    document.issues.append('Hidden or active markup in Markdown.')
+                fields.lines(source)
+            if INVISIBLE.search(source) or INSTRUCTIONS.search(source):
+                document.issues.append('Instruction-like or invisible input content.')
+        if not document.text.strip():
+            document.issues.append('Input has no readable text.')
+        if INVISIBLE.search(document.text) or INSTRUCTIONS.search(document.text):
+            document.issues.append('Instruction-like or invisible normalized content.')
+        if not document.fields:
+            document.issues.append('Input has no recognizable bill fields.')
+        document.text.encode('utf-8', errors='strict')
+    except InvalidInput as error:
+        document.issues.append(str(error))
+    except (UnicodeError, LookupError):
+        document.issues.append('Input has invalid or unsupported text encoding.')
+    except (ValueError, TypeError, AttributeError, IndexError, RecursionError, csv.Error, MessageError):
+        document.issues.append(f'Malformed {document.type.upper()} input.')
+    except OSError:
+        document.issues.append('Input could not be read.')
+    document.issues[:] = list(dict.fromkeys(document.issues))
+    return document

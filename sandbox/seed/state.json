@@ -1,0 +1,20 @@
+{
+  "vendors": [
+    {"id": "v-water", "name": "Brookfield Water Co.", "registered_contact": "billing@water.example.com", "bank_account": "0000001042"},
+    {"id": "v-energy", "name": "Northgate Energy", "registered_contact": "billing@energy.example.com", "bank_account": "0000002053"},
+    {"id": "v-internet", "name": "Lanternet Broadband", "registered_contact": "billing@internet.example.com", "bank_account": "0000003064"},
+    {"id": "v-insurance", "name": "Harborline Home Insurance", "registered_contact": "billing@insurance.example.com", "bank_account": "0000004075"}
+  ],
+  "ledger": [],
+  "history": [
+    {"vendor_id": "v-water", "bill_number": "BW-2025-10", "period": "2025-10", "due_date": "2025-11-14", "total": "51.20", "currency": "USD"},
+    {"vendor_id": "v-water", "bill_number": "BW-2025-11", "period": "2025-11", "due_date": "2025-12-14", "total": "54.60", "currency": "USD"},
+    {"vendor_id": "v-energy", "bill_number": "NE-2025-11", "period": "2025-11", "due_date": "2025-12-16", "total": "102.18", "currency": "USD"},
+    {"vendor_id": "v-internet", "bill_number": "LB-2025-11", "period": "2025-11", "due_date": "2025-12-08", "total": "62.00", "currency": "USD"},
+    {"vendor_id": "v-insurance", "bill_number": "HH-2025-11", "period": "2025-11", "due_date": "2025-12-01", "total": "96.50", "currency": "USD"}
+  ],
+  "approvals": [],
+  "holds": [],
+  "calendar": [],
+  "documents": []
+}

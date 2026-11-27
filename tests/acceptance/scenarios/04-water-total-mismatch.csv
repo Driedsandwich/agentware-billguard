@@ -1,0 +1,2 @@
+vendor_id,vendor_name,contact,bill_number,period,due_date,currency,bank_account,water_service,wastewater,tax,total
+v-water,Brookfield Water Co.,billing@water.example.com,BW-2611-151,2026-11,2026-12-21,USD,TEST-WATER-1101,41.15,12.25,3.60,67.00

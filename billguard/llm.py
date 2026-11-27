@@ -153,7 +153,13 @@ class LiveModel:
                 break
             except HTTPError as error:
                 retry_after = error.headers.get('Retry-After') if error.headers else None
+                try:
+                    detail = error.read(8192).decode('utf-8', 'replace')
+                except (OSError, ValueError):
+                    detail = ''
                 error.close()
+                if error.code == 429 and 'PerDay' in detail:
+                    raise ModelError('Model daily quota exhausted (HTTP 429). Use another LLM_MODEL or replay mode.') from error
                 if 300 <= error.code < 400:
                     raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
                 if error.code in (429, 500, 502, 503) and attempt < self.retries:

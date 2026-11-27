@@ -258,7 +258,8 @@ def parse_eml(raw, fields):
     issues = []
     chunks = []
     for value in message.values():
-        if value.defects:
+        # Obsolete-but-legal syntax (e.g. an unquoted dot in a display name) is common in real mail; only real breakage counts.
+        if any(type(defect).__name__ != 'ObsoleteHeaderDefect' for defect in value.defects):
             issues.append('Malformed email header.')
         if INSTRUCTIONS.search(str(value)) or INVISIBLE.search(str(value)):
             issues.append('Instruction-like or invisible email header content.')

@@ -365,7 +365,7 @@ def run_scenario(args, repo, seed_bytes, before, scenario, spec, results):
             root = Path(scratch)
             shutil.copytree(repo / "billguard", root / "billguard",
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            for destination in (SEED, RUNTIME):
+            for destination in (SEED,):  # the agent copies the seed into its own runtime store
                 (root / destination).parent.mkdir(parents=True, exist_ok=True)
                 (root / destination).write_bytes(seed_bytes)
             source = Path("tests/acceptance/scenarios") / scenario.name

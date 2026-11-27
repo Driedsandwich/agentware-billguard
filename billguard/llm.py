@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import json
 import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -108,6 +109,16 @@ def message_from(raw):
     return message
 
 
+
+def backoff_seconds(retry_after, attempt):
+    """Wait before retrying a rate-limited or temporarily unavailable provider."""
+    try:
+        if retry_after is not None:
+            return min(60.0, max(1.0, float(retry_after)))
+    except ValueError:
+        pass
+    return min(60.0, 5.0 * (2 ** attempt))
+
 class LiveModel:
     def __init__(self):
         self.name = os.environ.get('LLM_MODEL') or DEFAULT_MODEL
@@ -116,6 +127,11 @@ class LiveModel:
         self.input_rate = parse_rate('LLM_INPUT_USD_PER_MILLION')
         self.output_rate = parse_rate('LLM_OUTPUT_USD_PER_MILLION')
         self.opener = build_opener(ProxyHandler({}), NoRedirects())
+        try:
+            self.retries = min(6, max(0, int(os.environ.get('LLM_RETRIES') or 4)))
+        except ValueError:
+            self.retries = 4
+        self.retried = 0
         try:
             self.timeout = max(5.0, float(os.environ.get('LLM_TIMEOUT_SECONDS') or 120))
         except ValueError:
@@ -129,16 +145,28 @@ class LiveModel:
         request = Request(self.url, data=body, method='POST', headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.auth,
         })
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(RESPONSE_LIMIT + 1)
-        except HTTPError as error:
-            error.close()
-            if 300 <= error.code < 400:
-                raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
-            raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
-        except (URLError, OSError, ValueError) as error:
-            raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
+        raw = None
+        for attempt in range(self.retries + 1):
+            try:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    raw = response.read(RESPONSE_LIMIT + 1)
+                break
+            except HTTPError as error:
+                retry_after = error.headers.get('Retry-After') if error.headers else None
+                error.close()
+                if 300 <= error.code < 400:
+                    raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
+                if error.code in (429, 500, 502, 503) and attempt < self.retries:
+                    self.retried += 1
+                    time.sleep(backoff_seconds(retry_after, attempt))
+                    continue
+                raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
+            except (URLError, OSError, ValueError) as error:
+                if isinstance(error, (TimeoutError, URLError)) and attempt < self.retries:
+                    self.retried += 1
+                    time.sleep(backoff_seconds(None, attempt))
+                    continue
+                raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
         if len(raw) > RESPONSE_LIMIT:
             raise ModelError('Chat completions response exceeded 2 MiB.')
         try:

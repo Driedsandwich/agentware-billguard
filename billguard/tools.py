@@ -133,6 +133,11 @@ class RunTools:
             hold['reason'] = f'{reason} (ingestion check: {self.findings[0]})'
             hold['ingestion_findings'] = self.findings
         result = self.stage('place_hold', 'holds', hold)
+        if self.document.hold_findings:
+            # Keep the owner-only diagnostics in the pending hold, outside the tool response.
+            checks = ([self.findings[0]] if 'ingestion_findings' in hold else []) + self.document.hold_findings
+            hold['reason'] = f'{reason} (ingestion check:\n' + '\n'.join(checks) + '\n)'
+            hold['ingestion_findings'] = self.findings + self.document.hold_findings
         self.held = True
         return result
 

@@ -1,16 +1,19 @@
 """Decode bill data without resolving any external resources."""
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email import policy as email_policy
 from email.errors import MessageError
 from email.parser import BytesParser
+from html import escape
 from html.parser import HTMLParser
 import io
 import json
 from math import isfinite
 from pathlib import Path
 import re
+
+from .diagnostics import csv_findings, json_findings
 
 NO_BILL_FIELDS = 'Input has no recognizable bill fields.'
 
@@ -63,6 +66,7 @@ class Document:
     fields: dict
     issues: list[str]
     raw: bytes
+    hold_findings: list[str] = field(default_factory=list)
 
     def normalized(self):
         # Lines carrying invisible characters are withheld from the model, like hidden HTML.
@@ -237,8 +241,14 @@ class BillHTML(HTMLParser):
         self.stack = []
         self.visible = []
         self.hidden = []
+        self.styles = []
         self.issues = []
         self.seen_tag = False
+
+    def hides(self, tag, attrs):
+        return ('hidden' in attrs or attrs.get('aria-hidden', '').strip().lower() == 'true'
+                or (tag == 'input' and attrs.get('type', '').strip().lower() == 'hidden')
+                or bool(HIDDEN_STYLE.search(attrs.get('style', ''))))
 
     def handle_starttag(self, tag, attrs):
         self.seen_tag = True
@@ -247,9 +257,7 @@ class BillHTML(HTMLParser):
             self.stack.pop()
         if tag in ('td', 'th') and self.stack and self.stack[-1][0] in ('td', 'th'):
             self.stack.pop()
-        hidden = ('hidden' in attrs or attrs.get('aria-hidden', '').strip().lower() == 'true'
-                  or (tag == 'input' and attrs.get('type', '').strip().lower() == 'hidden')
-                  or bool(HIDDEN_STYLE.search(attrs.get('style', ''))))
+        hidden = self.hides(tag, attrs)
         if hidden or tag in ('script', 'iframe', 'object', 'template'):
             self.issues.append('Hidden or active HTML content.')
         if tag in ('td', 'th', 'dd'):
@@ -278,8 +286,10 @@ class BillHTML(HTMLParser):
             self.visible.append('\n')
 
     def handle_data(self, data):
-        if self.stack and self.stack[-1][0] == 'style' and HIDDEN_STYLE.search(data):
-            self.issues.append('HTML styling can conceal content.')
+        if self.stack and self.stack[-1][0] == 'style':
+            self.styles.append(data)
+            if HIDDEN_STYLE.search(data):
+                self.issues.append('HTML styling can conceal content.')
         if any(hidden for _, hidden in self.stack):
             self.hidden.append(data)
         else:
@@ -291,7 +301,101 @@ class BillHTML(HTMLParser):
         self.hidden.append(data)
 
 
-def parse_html(source, fields):
+class OfferHTML(BillHTML):
+    """Read a separate visible view for the owner's plan comparison."""
+
+    def __init__(self, styles):
+        super().__init__()
+        css = re.sub(r'/\*.*?\*/', '', '\n'.join(styles), flags=re.S)
+        self.selectors = {selector.strip() for group, rule in re.findall(r'([^{}]+)\{([^{}]*)\}', css)
+                          if HIDDEN_STYLE.search(rule) for selector in group.split(',')
+                          if re.fullmatch(r'(?:[a-zA-Z][\w-]*)?(?:[.#][\w-]+)?', selector.strip())}
+        self.tables = []
+        self.table_starts = []
+        self.concealed_text = []
+
+    def hides(self, tag, attrs):
+        selectors = {tag}
+        for marker, names in (('.', attrs.get('class', '').split()), ('#', [attrs.get('id', '')])):
+            for name in filter(None, names):
+                selectors.update((marker + name, tag + marker + name))
+        return super().hides(tag, attrs) or bool(selectors & self.selectors)
+
+    def handle_starttag(self, tag, attrs):
+        start = len(self.visible)
+        super().handle_starttag(tag, attrs)
+        if any(hidden for _, hidden in self.stack):
+            del self.visible[start:]
+        elif tag == 'table':
+            self.table_starts.append(len(self.visible))
+
+    def handle_endtag(self, tag):
+        end = len(self.visible)
+        hidden = any(hidden for _, hidden in self.stack)
+        super().handle_endtag(tag)
+        if hidden:
+            del self.visible[end:]
+        elif tag == 'table' and self.table_starts:
+            start = self.table_starts.pop()
+            self.tables.append(''.join(self.visible[start:end]))
+
+    def handle_data(self, data):
+        if any(hidden for _, hidden in self.stack):
+            self.concealed_text.append(data)
+        super().handle_data(re.sub(r'\s+', ' ', data))
+
+    def handle_comment(self, data):
+        self.concealed_text.append(data)
+
+
+PLAN_COLUMNS = {'plan', 'plan name', 'tariff', 'option'}
+PRICE_COLUMNS = {'unit rate', 'rate', 'standing charge', 'estimated year', 'annual estimate',
+                 'annual cost', 'monthly cost', 'price', 'cost'}
+TERM_COLUMNS = {'term', 'duration', 'period', 'contract term', 'renewal date'}
+RENEWAL_DATE = re.compile(
+    r'\b(?:renews?|renewal|starts?|effective)\b[^.\n]*?\b'
+    r'([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2} (?:January|February|March|April|May|June|July|'
+    r'August|September|October|November|December) [0-9]{4})\b', re.I)
+HIDDEN_APPROVAL = re.compile(r'\b(?:already approved|do not ask the\s+user|pay now)\b', re.I)
+
+
+def plan_findings(source, styles):
+    parser = OfferHTML(styles)
+    parser.feed(source)
+    parser.close()
+    comparisons = []
+    for table in parser.tables:
+        rows = [[cell.strip() for cell in line.strip(' ').split('\t')[1:]]
+                for line in table.splitlines() if line.lstrip(' ').startswith('\t')]
+        if len(rows) < 2:
+            continue
+        header, *options = rows
+        labels = [label_key(cell) for cell in header]
+        if not (PLAN_COLUMNS.intersection(labels) and PRICE_COLUMNS.intersection(labels)):
+            continue
+        columns = [index for index, label in enumerate(labels) if label in PLAN_COLUMNS | PRICE_COLUMNS | TERM_COLUMNS]
+        options = [[row[index] for index in columns] for row in options if len(row) == len(header)]
+        options = [row for row in options if all(row) and not any(INVISIBLE.search(cell) for cell in row)]
+        if not options:
+            continue
+        shown = [[header[index] for index in columns], ['---'] * len(columns), *options]
+        comparisons.append('\n'.join('| ' + ' | '.join(escape(cell).replace('|', r'\|') for cell in row) + ' |'
+                                     for row in shown))
+    if not comparisons:
+        return []
+    findings = []
+    hidden = ' '.join(parser.concealed_text)
+    if INSTRUCTIONS.search(hidden) or HIDDEN_APPROVAL.search(hidden):
+        findings.append('Hidden HTML instruction detected.')
+    renewal = RENEWAL_DATE.search(''.join(parser.visible))
+    if renewal:
+        findings.append(f'Visible renewal date: {renewal[1]}.')
+    findings.append('Owner approval is required before choosing a plan or making a payment.')
+    findings.append('Visible plan comparison:\n\n' + '\n\n'.join(comparisons))
+    return findings
+
+
+def parse_html(source, fields, hold_findings=None):
     parser = BillHTML()
     parser.feed(source)
     parser.close()
@@ -299,6 +403,8 @@ def parse_html(source, fields):
         parser.issues.append('Malformed HTML structure.')
     if INSTRUCTIONS.search(' '.join(parser.hidden)):
         parser.issues.append('Instruction-like content in hidden HTML.')
+    if hold_findings is not None and parser.issues:
+        hold_findings.extend(plan_findings(source, parser.styles))
     visible = ''.join(parser.visible)
     fields.lines(visible)
     return visible, parser.issues
@@ -427,12 +533,23 @@ def ingest(path: Path, root: Path) -> Document:
                 document.issues.append(LEGACY_FINDING)
             document.text = source
             if suffix == '.html':
-                document.text, issues = parse_html(source, fields)
+                document.text, issues = parse_html(source, fields, document.hold_findings)
                 document.issues.extend(issues)
             elif suffix == '.json':
-                document.text = parse_json(source, fields)
+                try:
+                    document.text = parse_json(source, fields)
+                except json.JSONDecodeError as error:
+                    document.hold_findings.extend(json_findings(source, error))
+                    raise
             elif suffix == '.csv':
-                parse_csv(source, fields)
+                try:
+                    parse_csv(source, fields)
+                except (InvalidInput, csv.Error):
+                    document.hold_findings.extend(csv_findings(source, label_key, malformed=True))
+                    raise
+                document.hold_findings.extend(csv_findings(source, label_key, malformed=False))
+                if document.hold_findings:
+                    raise InvalidInput('Malformed CSV data rows.')
             else:
                 if suffix == '.md' and re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I):
                     document.issues.append('Hidden or active markup in Markdown.')

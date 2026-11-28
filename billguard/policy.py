@@ -30,6 +30,32 @@ AMOUNT_IN_TEXT = re.compile(
     re.I,
 )
 PAYMENT_FIELDS = ('total', 'due_date', 'bank_account', 'items', 'subtotal')
+NO_BILL_FIELDS = 'Input has no recognizable bill fields.'
+HIDDEN_FINDINGS = {'Hidden or active HTML content.', 'HTML styling can conceal content.',
+                   'Instruction-like content in hidden HTML.', 'Hidden or active markup in Markdown.'}
+DATA_FINDING_PREFIXES = ('Text is not valid UTF-8', 'Conflicting values for ', 'Conflicting due dates', 'Invalid line items', 'Line item needs',
+                         'Invalid line item amount', 'Invalid value for ', 'Email contains an unsupported body part')
+
+
+def finding_kind(issue):
+    """Sort an ingestion finding: unreadable inputs stop before the model; the rest go to review with bill work closed."""
+    if issue == NO_BILL_FIELDS:
+        return 'no_bill_fields'
+    if issue.startswith('Instruction-like text in '):
+        return 'visible_instruction'
+    if issue in HIDDEN_FINDINGS or issue.startswith('Invisible characters in '):
+        return 'hidden'
+    if issue.startswith(DATA_FINDING_PREFIXES):
+        return 'data'
+    return 'unreadable'
+
+
+def reviewable(issues):
+    return all(finding_kind(issue) != 'unreadable' for issue in issues)
+
+
+def acknowledgeable(issues):
+    return all(finding_kind(issue) in ('no_bill_fields', 'visible_instruction') for issue in issues)
 WRITES = {'record_entry', 'file_document', 'schedule_due', 'draft_payment'}
 OUT_OF_SCOPE = 'out of scope'
 
@@ -110,8 +136,8 @@ def check_tool(name, arguments, context):
     if name == 'acknowledge_notice':
         if context.completed & WRITES:
             raise Blocked('Bill work is already staged for this run.')
-        if context.document.issues not in ([], ['Input has no recognizable bill fields.']):
-            raise Blocked('The input failed ingestion checks, so it needs a hold for the owner.')
+        if not acknowledgeable(context.document.issues):
+            raise Blocked('Ingestion found hidden content or broken data, so this input needs a hold for the owner.')
         if stated_payment(context.document):
             raise Blocked('This input states an amount or payment details. Place a hold for the owner instead.')
     if name in WRITES:

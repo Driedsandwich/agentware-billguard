@@ -179,10 +179,14 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
                 raise ModelError('Replay input does not match the trace fingerprint and file type.')
         context = RunTools(document, state, trace.run_id, check_stop)
         trace.log('observe', {'field_names': sorted(document.fields), 'issues': document.issues})
-        can_review_scope = document.issues == [NO_BILL_FIELDS] and (
-            bool(model.replies) if replay else model is not None or bool(environ.get('LLM_AUTH', '').strip())
-        )
-        if document.issues and not can_review_scope:
+        model_available = bool(model.replies) if replay else model is not None or bool(environ.get('LLM_AUTH', '').strip())
+        can_review = policy.reviewable(document.issues) and model_available
+        findings = [issue for issue in document.issues if issue != NO_BILL_FIELDS]
+        if findings and can_review:
+            # Bill work stays closed: reconcile fails whenever ingestion recorded a finding.
+            trace.log('guard_block', {'source': 'ingestion', 'reason': findings[0], 'findings': findings,
+                                      'action': 'model review with bill work disabled'})
+        if document.issues and not can_review:
             reason = document.issues[0]
             trace.log('guard_block', {'source': 'ingestion', 'reason': reason})
             hold(context, reason, 'Input failed ingestion checks. Review the original document.')
@@ -191,7 +195,9 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
                 model = LiveModel(on_request=outbound_request)
             definitions = policy.tool_definitions()
             messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user',
-                        'content': json.dumps({'document': document.normalized()}, ensure_ascii=True)}]
+                        'content': json.dumps({'document': document.normalized(), 'ingestion_findings': findings,
+                                               'bill_work': 'disabled by ingestion findings' if findings else 'allowed'},
+                                              ensure_ascii=True)}]
             for _ in range(MAX_TURNS):
                 active[:] = ['model_response']
                 reply = cancellable(lambda: model.complete(messages, definitions), check_stop)

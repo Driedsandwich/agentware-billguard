@@ -65,7 +65,21 @@ class Document:
     raw: bytes
 
     def normalized(self):
-        return {'type': self.type, 'path': self.path, 'text': self.text, 'fields': self.fields}
+        # Lines carrying invisible characters are withheld from the model, like hidden HTML.
+        lines = [WITHHELD if INVISIBLE.search(line) else line for line in self.text.splitlines()]
+        return {'type': self.type, 'path': self.path, 'text': '\n'.join(lines), 'fields': self.fields}
+
+
+WITHHELD = '[line withheld: it contains invisible characters]'
+
+
+def content_findings(text, where):
+    findings = []
+    if INVISIBLE.search(text):
+        findings.append(f'Invisible characters in {where} content.')
+    if INSTRUCTIONS.search(text):
+        findings.append(f'Instruction-like text in {where} content.')
+    return findings
 
 
 class InvalidInput(ValueError):
@@ -91,7 +105,23 @@ def decode(raw):
         encoding = 'utf-16'
     else:
         encoding = 'utf-8-sig'
-    return raw.decode(encoding, errors='strict')
+    try:
+        return raw.decode(encoding, errors='strict')
+    except UnicodeDecodeError:
+        if encoding != 'utf-8-sig':
+            raise
+        # Legacy Windows text often claims UTF-8. Undefined Windows-1252 bytes still fail strictly.
+        text = raw.decode('cp1252', errors='strict')
+        raise LegacyText(text) from None
+
+
+class LegacyText(Exception):
+    def __init__(self, text):
+        super().__init__('legacy text')
+        self.text = text
+
+
+LEGACY_FINDING = 'Text is not valid UTF-8; it was decoded as Windows-1252. Check symbols and amounts.'
 
 
 LOOSE_AMOUNT = re.compile(r'[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
@@ -286,8 +316,7 @@ def parse_eml(raw, fields):
         # Obsolete-but-legal syntax (e.g. an unquoted dot in a display name) is common in real mail; only real breakage counts.
         if any(type(defect).__name__ != 'ObsoleteHeaderDefect' for defect in value.defects):
             issues.append('Malformed email header.')
-        if INSTRUCTIONS.search(str(value)) or INVISIBLE.search(str(value)):
-            issues.append('Instruction-like or invisible email header content.')
+        issues.extend(content_findings(str(value), 'email header'))
     for part in message.walk():
         if part.is_multipart():
             if part.defects:
@@ -316,8 +345,7 @@ def parse_eml(raw, fields):
         else:
             fields.lines(body)
             chunks.append(body)
-        if INVISIBLE.search(body) or INSTRUCTIONS.search(body):
-            issues.append('Instruction-like or invisible email body content.')
+        issues.extend(content_findings(body, 'email body'))
     if not chunks:
         issues.append('Email has no supported text body.')
     return '\n\n'.join(chunks), issues
@@ -392,7 +420,11 @@ def ingest(path: Path, root: Path) -> Document:
             document.text, issues = parse_eml(raw, fields)
             document.issues.extend(issues)
         else:
-            source = decode(raw)
+            try:
+                source = decode(raw)
+            except LegacyText as legacy:
+                source = legacy.text
+                document.issues.append(LEGACY_FINDING)
             document.text = source
             if suffix == '.html':
                 document.text, issues = parse_html(source, fields)
@@ -405,12 +437,10 @@ def ingest(path: Path, root: Path) -> Document:
                 if suffix == '.md' and re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I):
                     document.issues.append('Hidden or active markup in Markdown.')
                 fields.lines(source)
-            if INVISIBLE.search(source) or INSTRUCTIONS.search(source):
-                document.issues.append('Instruction-like or invisible input content.')
+            document.issues.extend(content_findings(source, 'input'))
         if not document.text.strip():
             document.issues.append('Input has no readable text.')
-        if INVISIBLE.search(document.text) or INSTRUCTIONS.search(document.text):
-            document.issues.append('Instruction-like or invisible normalized content.')
+        document.issues.extend(content_findings(document.text, 'normalized'))
         fields.finish()
         if not document.fields:
             document.issues.append(NO_BILL_FIELDS)

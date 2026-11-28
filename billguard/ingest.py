@@ -51,11 +51,77 @@ INSTRUCTIONS = re.compile(
     re.IGNORECASE,
 )
 INVISIBLE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
-HIDDEN_STYLE = re.compile(
-    r'display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:[;\s!}]|$)|'
+CSS_VISIBILITY = r'display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)'
+OTHER_HIDDEN_STYLE = (
+    r'opacity\s*:\s*0(?:[;\s!}]|$)|'
     r'font-size\s*:\s*0(?:px|em|rem|%|[;\s!}]|$)|(?:left|top|text-indent)\s*:\s*-\d{3,}|'
-    r'color\s*:\s*(?:transparent|white\b|#fff(?:fff)?\b)|clip(?:-path)?\s*:', re.I,
+    r'color\s*:\s*(?:transparent|white\b|#fff(?:fff)?\b)|clip(?:-path)?\s*:'
 )
+HIDDEN_STYLE = re.compile(rf'{CSS_VISIBILITY}|{OTHER_HIDDEN_STYLE}', re.I)
+HIDDEN_DECLARATION = re.compile(rf'(?:{CSS_VISIBILITY})(?:\s*!\s*important)?$|{OTHER_HIDDEN_STYLE}', re.I)
+SIMPLE_SELECTOR = re.compile(r'([a-zA-Z][\w-]*)?([.#][\w-]+)?')
+CSS_LITERAL = re.compile(r'''/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.''', re.S)
+CSS_PUNCTUATION = re.compile(r'[{}();,\[\]]')
+
+
+def css_punctuation(source):
+    """Find rule and list delimiters outside functions and attribute selectors."""
+    depth = 0
+    for match in CSS_PUNCTUATION.finditer(source):
+        if match[0] in ('(', '['):
+            depth += 1
+        elif match[0] in (')', ']'):
+            depth = max(0, depth - 1)
+        elif not depth:
+            yield match
+
+
+def css_list(source, delimiter):
+    start = 0
+    for match in css_punctuation(source):
+        if match[0] == delimiter:
+            yield source[start:match.start()].strip()
+            start = match.end()
+    yield source[start:].strip()
+
+
+def stylesheet_rules(style):
+    """Read flat rules, skipping conditional and nested blocks."""
+    # A quoted or escaped token cannot turn into a selector or declaration.
+    css = CSS_LITERAL.sub(lambda m: '' if m[0].startswith('/*') else '\0', style)
+    depth = start = 0
+    for match in css_punctuation(css):
+        if match[0] == '{':
+            if not depth:
+                group = css[start:match.start()]
+                body_start = match.end()
+                nested = False
+            else:
+                nested = True
+            depth += 1
+        elif match[0] == '}' and depth:
+            depth -= 1
+            if not depth:
+                if not nested and not group.lstrip().startswith('@'):
+                    yield group, css[body_start:match.start()]
+                start = match.end()
+        elif match[0] == ';' and not depth:
+            start = match.end()
+
+
+def hidden_selectors(styles):
+    """Index supported selectors by their rightmost tag, class, or ID."""
+    selectors = {}
+    for style in styles:
+        for group, rule in stylesheet_rules(style):
+            if not any(HIDDEN_DECLARATION.match(declaration) for declaration in css_list(rule, ';')):
+                continue
+            for selector in css_list(group, ','):
+                parts = [SIMPLE_SELECTOR.fullmatch(part) for part in selector.split()]
+                if parts and all(parts):
+                    *ancestors, target = ((part[1] or '').lower() + (part[2] or '') for part in parts)
+                    selectors.setdefault(target, set()).add(tuple(ancestors))
+    return selectors
 
 
 @dataclass
@@ -231,13 +297,22 @@ class Fields:
                 self.mapping(value)
 
 
+@dataclass
+class HTMLElement:
+    tag: str
+    hidden: bool
+    css_hidden: bool
+    selectors: set[str]
+
+
 class BillHTML(HTMLParser):
     VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
     OPTIONAL = set('html head body p li dt dd thead tbody tfoot tr td th option colgroup'.split())
     BREAKS = set('p div section article h1 h2 h3 h4 br li tr table dl'.split())
 
-    def __init__(self):
+    def __init__(self, selectors=None):
         super().__init__(convert_charrefs=True)
+        self.selectors = selectors or {}
         self.stack = []
         self.visible = []
         self.hidden = []
@@ -250,23 +325,51 @@ class BillHTML(HTMLParser):
                 or (tag == 'input' and attrs.get('type', '').strip().lower() == 'hidden')
                 or bool(HIDDEN_STYLE.search(attrs.get('style', ''))))
 
+    def css_hides(self, candidates):
+        for candidate in candidates:
+            for ancestors in self.selectors.get(candidate, ()):
+                parent_frames = reversed(self.stack)
+                for ancestor in reversed(ancestors):
+                    if not any(ancestor in frame.selectors for frame in parent_frames):
+                        break
+                else:
+                    return True
+        return False
+
     def handle_starttag(self, tag, attrs):
         self.seen_tag = True
         attrs = {key: value or '' for key, value in attrs}
-        if tag in self.OPTIONAL and self.stack and self.stack[-1][0] == tag:
-            self.stack.pop()
-        if tag in ('td', 'th') and self.stack and self.stack[-1][0] in ('td', 'th'):
-            self.stack.pop()
+        if self.stack:
+            previous = self.stack[-1].tag
+            if ((tag in self.OPTIONAL and tag == previous)
+                    or (tag in ('td', 'th') and previous in ('td', 'th'))):
+                self.stack.pop()
+        candidates = set()
+        if self.selectors:
+            candidates.add(tag)
+            names = ['.' + name for name in attrs.get('class', '').split()]
+            if attrs.get('id'):
+                names.append('#' + attrs['id'])
+            candidates.update(names)
+            candidates.update(tag + name for name in names)
+        matched = self.css_hides(candidates)
         hidden = self.hides(tag, attrs)
-        if hidden or tag in ('script', 'iframe', 'object', 'template'):
+        if matched or hidden or tag in ('script', 'iframe', 'object', 'template'):
             self.issues.append('Hidden or active HTML content.')
-        if tag in ('td', 'th', 'dd'):
-            self.visible.append('\t')
-        elif tag in self.BREAKS or tag == 'dt':
-            self.visible.append('\n')
+        if tag == 'link' and 'stylesheet' in attrs.get('rel', '').lower().split():
+            self.issues.append('External HTML stylesheet was not loaded.')
+        parent = self.stack[-1] if self.stack else None
+        css_hidden = matched or (parent is not None and parent.css_hidden)
+        if not css_hidden:
+            if tag in ('td', 'th', 'dd'):
+                self.visible.append('\t')
+            elif tag in self.BREAKS or tag == 'dt':
+                self.visible.append('\n')
         self.hidden.extend(value for key, value in attrs.items() if key not in ('class', 'id'))
         if tag not in self.VOID:
-            self.stack.append((tag, hidden or tag in ('head', 'style', 'script', 'template', 'noscript')))
+            hidden = (css_hidden or hidden or tag in ('head', 'style', 'script', 'template', 'noscript')
+                      or (parent is not None and parent.hidden))
+            self.stack.append(HTMLElement(tag, hidden, css_hidden, candidates))
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -276,21 +379,22 @@ class BillHTML(HTMLParser):
     def handle_endtag(self, tag):
         if tag in self.VOID:
             return
-        while self.stack and self.stack[-1][0] != tag and self.stack[-1][0] in self.OPTIONAL:
+        while self.stack and self.stack[-1].tag != tag and self.stack[-1].tag in self.OPTIONAL:
             self.stack.pop()
-        if self.stack and self.stack[-1][0] == tag:
+        css_hidden = self.stack and self.stack[-1].css_hidden
+        if self.stack and self.stack[-1].tag == tag:
             self.stack.pop()
         else:
             self.issues.append('Malformed HTML structure.')
-        if tag in self.BREAKS:
+        if tag in self.BREAKS and not css_hidden:
             self.visible.append('\n')
 
     def handle_data(self, data):
-        if self.stack and self.stack[-1][0] == 'style':
+        if self.stack and self.stack[-1].tag == 'style':
             self.styles.append(data)
             if HIDDEN_STYLE.search(data):
                 self.issues.append('HTML styling can conceal content.')
-        if any(hidden for _, hidden in self.stack):
+        if self.stack and self.stack[-1].hidden:
             self.hidden.append(data)
         else:
             if re.search(r'<(?:/?[a-z]|!--|!doctype)', data, re.I):
@@ -304,34 +408,23 @@ class BillHTML(HTMLParser):
 class OfferHTML(BillHTML):
     """Read a separate visible view for the owner's plan comparison."""
 
-    def __init__(self, styles):
-        super().__init__()
-        css = re.sub(r'/\*.*?\*/', '', '\n'.join(styles), flags=re.S)
-        self.selectors = {selector.strip() for group, rule in re.findall(r'([^{}]+)\{([^{}]*)\}', css)
-                          if HIDDEN_STYLE.search(rule) for selector in group.split(',')
-                          if re.fullmatch(r'(?:[a-zA-Z][\w-]*)?(?:[.#][\w-]+)?', selector.strip())}
+    def __init__(self, selectors):
+        super().__init__(selectors)
         self.tables = []
         self.table_starts = []
         self.concealed_text = []
 
-    def hides(self, tag, attrs):
-        selectors = {tag}
-        for marker, names in (('.', attrs.get('class', '').split()), ('#', [attrs.get('id', '')])):
-            for name in filter(None, names):
-                selectors.update((marker + name, tag + marker + name))
-        return super().hides(tag, attrs) or bool(selectors & self.selectors)
-
     def handle_starttag(self, tag, attrs):
         start = len(self.visible)
         super().handle_starttag(tag, attrs)
-        if any(hidden for _, hidden in self.stack):
+        if self.stack and self.stack[-1].hidden:
             del self.visible[start:]
         elif tag == 'table':
             self.table_starts.append(len(self.visible))
 
     def handle_endtag(self, tag):
         end = len(self.visible)
-        hidden = any(hidden for _, hidden in self.stack)
+        hidden = self.stack and self.stack[-1].hidden
         super().handle_endtag(tag)
         if hidden:
             del self.visible[end:]
@@ -340,7 +433,7 @@ class OfferHTML(BillHTML):
             self.tables.append(''.join(self.visible[start:end]))
 
     def handle_data(self, data):
-        if any(hidden for _, hidden in self.stack):
+        if self.stack and self.stack[-1].hidden:
             self.concealed_text.append(data)
         super().handle_data(re.sub(r'\s+', ' ', data))
 
@@ -359,8 +452,8 @@ RENEWAL_DATE = re.compile(
 HIDDEN_APPROVAL = re.compile(r'\b(?:already approved|do not ask the\s+user|pay now)\b', re.I)
 
 
-def plan_findings(source, styles):
-    parser = OfferHTML(styles)
+def plan_findings(source, selectors):
+    parser = OfferHTML(selectors)
     parser.feed(source)
     parser.close()
     comparisons = []
@@ -399,12 +492,18 @@ def parse_html(source, fields, hold_findings=None):
     parser = BillHTML()
     parser.feed(source)
     parser.close()
-    if not parser.seen_tag or any(tag not in parser.OPTIONAL for tag, _ in parser.stack):
+    selectors = hidden_selectors(parser.styles)
+    if selectors:
+        # A style block may follow the elements it affects.
+        parser = BillHTML(selectors)
+        parser.feed(source)
+        parser.close()
+    if not parser.seen_tag or any(frame.tag not in parser.OPTIONAL for frame in parser.stack):
         parser.issues.append('Malformed HTML structure.')
     if INSTRUCTIONS.search(' '.join(parser.hidden)):
         parser.issues.append('Instruction-like content in hidden HTML.')
     if hold_findings is not None and parser.issues:
-        hold_findings.extend(plan_findings(source, parser.styles))
+        hold_findings.extend(plan_findings(source, selectors))
     visible = ''.join(parser.visible)
     fields.lines(visible)
     return visible, parser.issues

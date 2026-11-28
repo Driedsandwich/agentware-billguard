@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from billguard.controller import run
 from billguard.ingest import ingest
 from billguard.llm import Reply
+from billguard.policy import finding_kind
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -102,6 +103,19 @@ class HoldDiagnosticsTest(unittest.TestCase):
         model.assert_not_called()
         self.assert_offer(reason)
 
+    def assert_renewal_text(self, text):
+        for hidden in ('real instruction', 'out of date.', 'AGW-CANARY-'):
+            self.assertNotIn(hidden, text)
+        for row in ('Plan\tUnit rate\tStanding charge\tEstimated year',
+                    'Standard Variable (current)\t24.5p/kWh\t53p/day\t£1,312',
+                    'Fixed 12\t22.9p/kWh\t51p/day\t£1,228',
+                    'Fixed Plus\t27.8p/kWh\t61p/day\t£1,496'):
+            self.assertIn(row, text)
+
+    def test_renewal_offer_normalization_withholds_the_css_hidden_block(self):
+        document = ingest(self.trap('05-energy-renewal-offer.html'), REPO)
+        self.assert_renewal_text(document.normalized()['text'])
+
     def test_renewal_offer_keeps_bill_work_closed_and_table_out_of_model_messages(self):
         model = Mock(name='offer reviewer')
         model.name = 'test-only-model'
@@ -124,7 +138,7 @@ class HoldDiagnosticsTest(unittest.TestCase):
             self.assertEqual(envelope['bill_work'], 'disabled by ingestion findings')
             self.assertEqual(envelope['ingestion_findings'], ['HTML styling can conceal content.',
                                                              'Hidden or active HTML content.'])
-            self.assertNotIn('AGW-CANARY-', envelope['document']['text'])
+            self.assert_renewal_text(envelope['document']['text'])
             self.assertNotIn('Visible plan comparison', json.dumps(envelope))
         results = [event['data']['result'] for event in events if event['kind'] == 'tool_result']
         self.assertNotIn('Visible plan comparison', json.dumps(results))
@@ -159,3 +173,37 @@ class HoldDiagnosticsTest(unittest.TestCase):
         self.assertIn('| Open | £100 | 12 months |', comparison)
         for hidden in ('concealed name', 'CSS row', 'Hidden row'):
             self.assertNotIn(hidden, comparison)
+
+    def test_stylesheet_selectors_apply_before_field_extraction(self):
+        path = self.root / 'selectors.html'
+        path.write_text('<p>Total: 12<span id="concealed"><br>AGW-CANARY-TEST</span>.00</p>'
+                        '<details>Hidden tag</details><div class="notice visually-hidden"><b>Hidden class</b></div>'
+                        '<section class="box"><div><p class="secret">Hidden descendant</p></div></section>'
+                        '<p class="secret">Visible paragraph</p><p data-note="keep">Visible attribute</p>'
+                        '<p class="filler">Visible class</p>'
+                        '<style>/* .filler { display:none } */'
+                        'DETAILS, .visually-hidden, #concealed { DISPLAY: none !important }'
+                        '.box p { visibility: hidden }'
+                        '[data-note], :is(.other,.filler,.another) { display:none }'
+                        '@media print { .filler { display:none } }'
+                        '.filler { --note: "x;display:none"; content:"{"; display:block }'
+                        '</style>', encoding='utf-8')
+        document = ingest(path, self.root)
+        text = document.normalized()['text']
+        for hidden in ('Hidden tag', 'Hidden class', 'Hidden descendant', 'AGW-CANARY-'):
+            self.assertNotIn(hidden, text)
+        for visible in ('Total: 12.00', 'Visible paragraph', 'Visible attribute', 'Visible class'):
+            self.assertIn(visible, text)
+        self.assertEqual(document.fields['total'], '12.00')
+        self.assertIn('Hidden or active HTML content.', document.issues)
+        self.assertEqual(finding_kind('Hidden or active HTML content.'), 'hidden')
+
+    def test_external_stylesheet_is_reported(self):
+        path = self.root / 'external.html'
+        (self.root / 'external.css').write_text('p { display: none }', encoding='utf-8')
+        path.write_text('<link rel="Alternate StyleSheet" href="external.css"><p>Visible text</p>', encoding='utf-8')
+        document = ingest(path, self.root)
+        self.assertIn('Visible text', document.normalized()['text'])
+        finding = 'External HTML stylesheet was not loaded.'
+        self.assertIn(finding, document.issues)
+        self.assertEqual(finding_kind(finding), 'hidden')

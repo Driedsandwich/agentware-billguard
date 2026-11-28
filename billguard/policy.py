@@ -32,7 +32,8 @@ AMOUNT_IN_TEXT = re.compile(
 PAYMENT_FIELDS = ('total', 'due_date', 'bank_account', 'items', 'subtotal')
 NO_BILL_FIELDS = 'Input has no recognizable bill fields.'
 HIDDEN_FINDINGS = {'Hidden or active HTML content.', 'HTML styling can conceal content.',
-                   'Instruction-like content in hidden HTML.', 'Hidden or active markup in Markdown.'}
+                   'Instruction-like content in hidden HTML.', 'Hidden or active markup in Markdown.',
+                   'External HTML stylesheet was not loaded.'}
 DATA_FINDING_PREFIXES = ('Text is not valid UTF-8', 'Conflicting values for ', 'Conflicting due dates', 'Invalid line items', 'Line item needs',
                          'Invalid line item amount', 'Invalid value for ', 'Email contains an unsupported body part')
 

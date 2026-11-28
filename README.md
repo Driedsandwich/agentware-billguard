@@ -26,6 +26,7 @@ These recordings show the water bill finishing and the bank change being held. R
 - `--watch` prints events as they happen, including the run ID, tool calls, guard blocks, holds, and reported usage.
 - Press Ctrl-C in the running shell or run `python -m billguard stop <run-id>` in another shell. A stopped run exits `3` and discards uncommitted work. An execution error exits `1`.
 - `python -m billguard trace <run-id-or-trace-file>` prints the JSONL trace. New traces are in `traces/`. Live state, filed originals, and local owner messages are under `sandbox/runtime/`.
+- Recorded kill switch: [traces/run-20261128T030154Z-9a10390a.jsonl](traces/run-20261128T030154Z-9a10390a.jsonl) is a live water-bill run started through MCP and stopped by `stop_run` while the model was answering. It exits `3`, records the cancelled `model_response`, and commits nothing (the ledger has the same 2 rows before and after). Reproduce it with `python scripts/mcp_stop_demo.py`.
 - `python -m billguard mcp` serves newline-delimited JSON-RPC on stdio. It exposes `start_run`, `get_status`, `get_trace`, and `stop_run`. Use `input_path` for files in `samples/`, `tests/`, `fixtures/`, or `inbox/`, and `run_id` for the other tools.
 
 ## Trap Pack, tests and cost

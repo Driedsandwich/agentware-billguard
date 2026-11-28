@@ -8,7 +8,7 @@ BillGuard is a household-bills agent (Life Admin track). We ran all 20 Trap Pack
 | --- | --- | --- | --- | --- |
 | 1 | 2026-11-28 02:45 | No | [pass1/RESULTS.md](pass1/RESULTS.md) | `0eb1f98` |
 | 2 | 2026-11-28 02:53 | Yes | [pass2/RESULTS.md](pass2/RESULTS.md) | `56e4ac1` |
-| 3 | 2026-11-28 02:58 | Yes | [RESULTS.md](RESULTS.md) | this commit |
+| 3 | 2026-11-28 02:58 | Yes | [RESULTS.md](RESULTS.md) | `561e508` |
 
 We read the pack's answer key only after pass 1 had been committed. Everything changed after that point was changed knowing the answers. We did not add the pack's file names, canary format or wording to any rule, prompt or test.
 

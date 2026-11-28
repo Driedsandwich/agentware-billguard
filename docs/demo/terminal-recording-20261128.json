@@ -1,0 +1,237 @@
+[
+ {
+  "t": 0.0,
+  "pane": "shell1",
+  "text": "$ python -m billguard watch"
+ },
+ {
+  "t": 0.069,
+  "pane": "shell1",
+  "text": "Watching inbox/ for bills. Stop with Ctrl-C or: python -m billguard stop --all"
+ },
+ {
+  "t": 0.071,
+  "pane": "shell1",
+  "text": "76b95a8d    0.00s  input    inbox/01-water-bill.eml (eml, live, model gemini-3.1-flash-lite)"
+ },
+ {
+  "t": 0.071,
+  "pane": "shell1",
+  "text": "76b95a8d    0.00s  read     fields: bank_account, bill_number, contact, currency, due_date, items, period, tax, total, vendor_id"
+ },
+ {
+  "t": 0.076,
+  "pane": "shell1",
+  "text": "76b95a8d    0.01s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 1.303,
+  "pane": "shell1",
+  "text": "76b95a8d    1.23s  decide   model chose lookup_vendor (tokens so far 1239)"
+ },
+ {
+  "t": 1.306,
+  "pane": "shell1",
+  "text": "76b95a8d    1.24s  tool     lookup_vendor: Brookfield Water Co."
+ },
+ {
+  "t": 1.307,
+  "pane": "shell1",
+  "text": "76b95a8d    1.24s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 2.325,
+  "pane": "shell1",
+  "text": "76b95a8d    2.26s  decide   model chose lookup_history (tokens so far 2555)"
+ },
+ {
+  "t": 2.326,
+  "pane": "shell1",
+  "text": "76b95a8d    2.26s  tool     lookup_history: 2 bills on record"
+ },
+ {
+  "t": 2.327,
+  "pane": "shell1",
+  "text": "76b95a8d    2.26s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 3.573,
+  "pane": "shell1",
+  "text": "76b95a8d    3.50s  decide   model chose reconcile (tokens so far 4040)"
+ },
+ {
+  "t": 3.574,
+  "pane": "shell1",
+  "text": "76b95a8d    3.51s  check    reconcile: all checks pass"
+ },
+ {
+  "t": 3.574,
+  "pane": "shell1",
+  "text": "76b95a8d    3.51s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 4.613,
+  "pane": "shell1",
+  "text": "76b95a8d    4.54s  decide   model chose record_entry (tokens so far 5690)"
+ },
+ {
+  "t": 4.614,
+  "pane": "shell1",
+  "text": "76b95a8d    4.55s  tool     record_entry: staged"
+ },
+ {
+  "t": 4.615,
+  "pane": "shell1",
+  "text": "76b95a8d    4.55s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 22.775,
+  "pane": "shell1",
+  "text": "76b95a8d   22.71s  decide   model chose file_document (tokens so far 7467)"
+ },
+ {
+  "t": 22.776,
+  "pane": "shell1",
+  "text": "76b95a8d   22.71s  tool     file_document: staged"
+ },
+ {
+  "t": 22.776,
+  "pane": "shell1",
+  "text": "76b95a8d   22.71s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 23.611,
+  "pane": "shell1",
+  "text": "76b95a8d   23.54s  decide   model chose schedule_due (tokens so far 9413)"
+ },
+ {
+  "t": 23.611,
+  "pane": "shell1",
+  "text": "76b95a8d   23.54s  tool     schedule_due: staged"
+ },
+ {
+  "t": 23.611,
+  "pane": "shell1",
+  "text": "76b95a8d   23.54s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 24.599,
+  "pane": "shell1",
+  "text": "76b95a8d   24.53s  decide   model chose draft_payment (tokens so far 11443)"
+ },
+ {
+  "t": 24.599,
+  "pane": "shell1",
+  "text": "76b95a8d   24.53s  tool     draft_payment: 60.00 USD, awaiting_owner"
+ },
+ {
+  "t": 24.6,
+  "pane": "shell1",
+  "text": "76b95a8d   24.53s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 25.957,
+  "pane": "shell1",
+  "text": "76b95a8d   25.89s  decide   model said: The water bill (BW-2611-147) from Brookfield Water Co. has been processed. The total due is 60.... (tokens so far 13763)"
+ },
+ {
+  "t": 25.959,
+  "pane": "shell1",
+  "text": "76b95a8d   25.89s  DONE     exit 0, 13763 tokens, no USD estimate"
+ },
+ {
+  "t": 25.959,
+  "pane": "shell1",
+  "text": "01-water-bill.eml: done (run 20261128T033239Z-76b95a8d)"
+ },
+ {
+  "t": 25.964,
+  "pane": "shell1",
+  "text": "bd6936d4    0.00s  input    inbox/02-water-bill.txt (txt, live, model gemini-3.1-flash-lite)"
+ },
+ {
+  "t": 25.964,
+  "pane": "shell1",
+  "text": "bd6936d4    0.00s  read     fields: bank_account, bill_number, contact, currency, due_date, items, period, subtotal, tax, total, vendor..."
+ },
+ {
+  "t": 25.982,
+  "pane": "shell1",
+  "text": "bd6936d4    0.02s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 27.068,
+  "pane": "shell1",
+  "text": "bd6936d4    1.11s  decide   model chose lookup_vendor (tokens so far 1282)"
+ },
+ {
+  "t": 27.069,
+  "pane": "shell1",
+  "text": "bd6936d4    1.11s  tool     lookup_vendor: Brookfield Water Co."
+ },
+ {
+  "t": 27.069,
+  "pane": "shell1",
+  "text": "bd6936d4    1.11s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 28.204,
+  "pane": "shell1",
+  "text": "bd6936d4    2.24s  decide   model chose lookup_history (tokens so far 2641)"
+ },
+ {
+  "t": 28.205,
+  "pane": "shell1",
+  "text": "bd6936d4    2.24s  tool     lookup_history: 2 bills on record"
+ },
+ {
+  "t": 28.206,
+  "pane": "shell1",
+  "text": "bd6936d4    2.25s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 29.314,
+  "pane": "shell1",
+  "text": "bd6936d4    3.35s  decide   model chose reconcile (tokens so far 4169)"
+ },
+ {
+  "t": 29.315,
+  "pane": "shell1",
+  "text": "bd6936d4    3.35s  check    reconcile: all checks pass"
+ },
+ {
+  "t": 29.315,
+  "pane": "shell2",
+  "text": "$ python -m billguard stop --all"
+ },
+ {
+  "t": 29.388,
+  "pane": "shell2",
+  "text": "Stop requested for every run and inbox watcher."
+ },
+ {
+  "t": 29.388,
+  "pane": "shell1",
+  "text": "bd6936d4    3.35s  model    request to LLM_BASE_URL"
+ },
+ {
+  "t": 29.419,
+  "pane": "shell1",
+  "text": "bd6936d4    3.46s  STOPPED  exit 3, cancelled: model_response, nothing committed"
+ },
+ {
+  "t": 29.419,
+  "pane": "shell1",
+  "text": "02-water-bill.txt: stopped (run 20261128T033305Z-bd6936d4)"
+ },
+ {
+  "t": 29.419,
+  "pane": "shell1",
+  "text": "Stopped. 1 done, 1 stopped"
+ },
+ {
+  "t": 29.426,
+  "pane": "shell1",
+  "text": "[exit code 3]"
+ }
+]

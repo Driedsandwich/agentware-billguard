@@ -5,8 +5,14 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import PurePosixPath
 
+import re
+
 from . import policy
 from .ingest import Document
+
+OPAQUE = re.compile(r'(?<![A-Za-z0-9])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9_-]{7,}(?![A-Za-z0-9])')
+WRITTEN_BY_MODEL = {'place_hold': ('reason', 'evidence'), 'notify_owner': ('message',), 'acknowledge_notice': ('summary',)}
+WITHHELD_REFERENCE = '[reference withheld]'
 
 
 @dataclass
@@ -25,10 +31,31 @@ class RunTools:
         self.check_stop()
         arguments, ignored = policy.check_tool(name, arguments, self)
         self.check_stop()
+        withheld = 0
+        for key in WRITTEN_BY_MODEL.get(name, ()):
+            arguments[key], count = self.withhold_copied_references(arguments[key])
+            withheld += count
         result = getattr(self, name)(**arguments)
+        if withheld:
+            result = {**result, 'references_withheld': withheld}
         if ignored:
             result = {**result, 'ignored_arguments': ignored}
         return result
+
+    def withhold_copied_references(self, text):
+        """Model-written records do not carry opaque codes copied from untrusted input, except the parsed bill identity."""
+        source = self.document.text or ''
+        copied = set(OPAQUE.findall(source)) - {value for value in self.document.fields.values() if isinstance(value, str)}
+        count = 0
+        for token in sorted(copied, key=len, reverse=True):
+            if token in text:
+                count += text.count(token)
+                text = text.replace(token, WITHHELD_REFERENCE)
+        return text, count
+
+    @property
+    def findings(self):
+        return [issue for issue in self.document.issues if issue != policy.NO_BILL_FIELDS]
 
     def lookup_vendor(self):
         vendor, reason = policy.vendor_for(self.document.fields, self.state['vendors'])
@@ -99,10 +126,13 @@ class RunTools:
     def place_hold(self, reason, evidence):
         if policy.is_scope_decline(reason):
             reason = policy.OUT_OF_SCOPE
-        result = self.stage('place_hold', 'holds', {
-            'run_id': self.run_id, 'subject_id': self.subject_id, 'source': self.document.path,
-            'reason': reason, 'evidence': evidence,
-        })
+        hold = {'run_id': self.run_id, 'subject_id': self.subject_id, 'source': self.document.path,
+                'reason': reason, 'evidence': evidence}
+        if self.findings and reason != policy.OUT_OF_SCOPE:
+            # The owner sees the guard's own finding next to the model's explanation.
+            hold['reason'] = f'{reason} (ingestion check: {self.findings[0]})'
+            hold['ingestion_findings'] = self.findings
+        result = self.stage('place_hold', 'holds', hold)
         self.held = True
         return result
 

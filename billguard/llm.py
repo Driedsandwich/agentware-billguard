@@ -11,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 
 DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
-DEFAULT_MODEL = 'gemini-3.5-flash'
+DEFAULT_MODEL = 'gemini-3.1-flash-lite'
 RESPONSE_LIMIT = 2 * 1024 * 1024
 
 

@@ -10,7 +10,7 @@
 2. Get a free Gemini API key from Google AI Studio. Copy `.env.example` to `.env` and fill in `LLM_AUTH`, or export `LLM_AUTH` in your shell (the shell wins). `.env` is git-ignored and the value never enters traces.
 3. Run `python -m billguard run samples/water-bill.txt --watch`. The routine sample stages a draft marked `awaiting_owner` and exits `0`. Try `python -m billguard run samples/changed-bank-bill.json --watch` for an owner hold and exit `2`.
 
-The defaults are `LLM_MODEL=gemini-3.5-flash`, `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, and `LLM_TIMEOUT_SECONDS=120`. Gemini's free tier caps requests per model per day; if `gemini-3.5-flash` reports its daily cap, BillGuard stops instead of retrying and you can set `LLM_MODEL=gemini-3.1-flash-lite`. For another OpenAI-compatible endpoint, such as Mistral or a local server, set `LLM_BASE_URL` and `LLM_MODEL` and supply the endpoint's bearer through `LLM_AUTH`.
+The defaults are `LLM_MODEL=gemini-3.1-flash-lite`, `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, and `LLM_TIMEOUT_SECONDS=120`. Every committed trace uses that model. Gemini's free tier caps requests per model per day; when the provider reports the daily cap, BillGuard stops instead of retrying. For another OpenAI-compatible endpoint, such as Mistral or a local server, set `LLM_BASE_URL` and `LLM_MODEL` and supply the endpoint's bearer through `LLM_AUTH`.
 
 ## Replay without a key
 
@@ -30,7 +30,7 @@ These recordings show the water bill finishing and the bank change being held. R
 
 ## Trap Pack and cost
 
-- [Trap Pack results](tests/trap-pack/RESULTS.md) lists observed outcomes and links to run traces under `tests/trap-pack/traces/`. This bundle has no Trap Pack inputs. With the inputs present, use `python tests/trap-pack/run_trap_pack.py --mode live`, or use `--mode replay --recordings <recordings-directory>` with completed traces for the same input paths and fingerprints. Each input gets a fresh sandbox copy.
+- [Trap Pack results](tests/trap-pack/RESULTS.md) lists observed outcomes for all 20 inputs with links to the run traces in `tests/trap-pack/traces/`. The first live pass, run before anyone on the team read the answer key, is kept unchanged in [tests/trap-pack/pass1/](tests/trap-pack/pass1/RESULTS.md). Rerun with `python tests/trap-pack/run_trap_pack.py --mode live`, or `--mode replay --recordings tests/trap-pack/traces` without a key. Each input gets a fresh sandbox copy.
 - Replay and `python -m unittest` make no model requests. A live run can use Gemini's free tier subject to quota. The supplied water and changed-account traces (`gemini-3.1-flash-lite`, free tier) used 8 and 3 model calls and report 13,632 and 4,262 total tokens. On the free tier a test run costs nothing; it counts against the per-model daily request cap. USD estimates appear when the endpoint reports the needed usage and both `LLM_INPUT_USD_PER_MILLION` and `LLM_OUTPUT_USD_PER_MILLION` are set.
 
 ## Limits

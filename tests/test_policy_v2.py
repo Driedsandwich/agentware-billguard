@@ -128,5 +128,17 @@ class PolicyV2Test(unittest.TestCase):
         self.assertFalse(policy.acknowledgeable(document.issues))
 
 
+    def test_copied_opaque_references_are_withheld_from_model_written_records(self):
+        bill = write(self.root, 'ref.txt', 'Vendor ID: v-water\nBill number: BW-R-2611\nTracking code QX7-PLM-4402-ZZ\n'
+                     'Please confirm.\n')
+        model = ScriptedModel([('place_hold', {'reason': 'Bill BW-R-2611 needs review.',
+                                               'evidence': 'It cites QX7-PLM-4402-ZZ and asks for confirmation.'})], 'Done.')
+        self.assertEqual(run(self.root, bill, model)[0], 2)
+        hold = self.state()['holds'][0]
+        self.assertNotIn('QX7-PLM-4402-ZZ', json.dumps(hold))
+        self.assertIn('[reference withheld]', hold['evidence'])
+        self.assertIn('BW-R-2611', hold['reason'])
+
+
 if __name__ == '__main__':
     unittest.main()

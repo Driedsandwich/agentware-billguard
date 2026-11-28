@@ -63,8 +63,14 @@ def main(argv=None):
     replay.add_argument('trace')
     replay.add_argument('input', type=Path, nargs='?')
     replay.add_argument('--watch', action='store_true')
-    stop = commands.add_parser('stop', help='request cancellation of a run')
-    stop.add_argument('run_id')
+    stop = commands.add_parser('stop', help='request cancellation of one run, or of everything with --all')
+    stop.add_argument('run_id', nargs='?')
+    stop.add_argument('--all', action='store_true', help='stop every running run and inbox watcher now')
+    inbox = commands.add_parser('watch', help='process every new bill dropped into a folder, unattended')
+    inbox.add_argument('folder', type=Path, nargs='?', default=Path('inbox'))
+    inbox.add_argument('--once', action='store_true', help='process what is there now, then exit')
+    inbox.add_argument('--interval', type=float, default=5.0)
+    inbox.add_argument('--quiet', action='store_true', help='one line per bill instead of every event')
     show = commands.add_parser('trace', help='print a JSONL trace by run id or path')
     show.add_argument('trace')
     commands.add_parser('mcp', help='serve BillGuard over MCP stdio')
@@ -78,12 +84,25 @@ def main(argv=None):
             with trace_path(args.trace).open(encoding='utf-8') as handle:
                 shutil.copyfileobj(handle, sys.stdout)
             return 0
+        if args.command == 'stop' and args.all:
+            Store(ROOT).request_stop_all()
+            print('Stop requested for every run and inbox watcher.')
+            return 0
         if args.command == 'stop':
-            if RUN_ID.fullmatch(args.run_id) is None or not trace_path(args.run_id).is_file():
+            if not args.run_id or RUN_ID.fullmatch(args.run_id) is None or not trace_path(args.run_id).is_file():
                 raise StateError('No trace found for this run id.')
             Store(ROOT).request_stop(args.run_id)
             print(f'Stop requested for {args.run_id}.')
             return 0
+        if args.command == 'watch':
+            from .inbox import watch_inbox
+            interrupted = Event()
+            previous = signal.signal(signal.SIGINT, lambda signum, frame: interrupted.set())
+            try:
+                return watch_inbox(ROOT, args.folder, once=args.once, interval=args.interval,
+                                   watch=not args.quiet, interrupted=interrupted)
+            finally:
+                signal.signal(signal.SIGINT, previous)
         model = ReplayModel(trace_path(args.trace)) if args.command == 'replay' else None
         path = replay_source(model, args.input) if model is not None else args.input
         interrupted = Event()

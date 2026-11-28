@@ -4,6 +4,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+import time
 from os import environ
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -137,9 +138,10 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
     store = None
     active = []
     usage = Usage(getattr(model, 'name', DEFAULT_MODEL))
+    started = time.time()
 
     def check_stop():
-        if interrupted.is_set() or store.flag(trace.run_id).is_file():
+        if interrupted.is_set() or store.flag(trace.run_id).is_file() or store.stop_all_since(started):
             raise Stopped
 
     def tool_result(name, result, **data):

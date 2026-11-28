@@ -7,3 +7,6 @@ __pycache__/
 .DS_Store
 sandbox/runtime/
 tests/acceptance/results/
+
+inbox/*
+!inbox/.gitkeep

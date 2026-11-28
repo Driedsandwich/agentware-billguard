@@ -46,6 +46,22 @@ class Store:
             raise StateError('Invalid run id.')
         return self.runtime / 'stop' / run_id
 
+    @property
+    def stop_all_flag(self):
+        return self.runtime / 'stop' / 'ALL'
+
+    def request_stop_all(self):
+        """One action for everything: every run and watcher started before this moment stops."""
+        with self.lock():
+            self.stop_all_flag.parent.mkdir(exist_ok=True)
+            self.stop_all_flag.touch()
+
+    def stop_all_since(self, started):
+        try:
+            return self.stop_all_flag.stat().st_mtime >= started
+        except FileNotFoundError:
+            return False
+
     def request_stop(self, run_id):
         flag = self.flag(run_id)
         with self.lock():

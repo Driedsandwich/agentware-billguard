@@ -17,4 +17,4 @@ The controller gives the model the tool schemas and a JSON envelope with normali
 | `place_hold` | Stage a reason and evidence for owner review, then end processing. |
 | `acknowledge_notice` | Close an informational notice that states no amount and asks for nothing. Refused for anything with payment details or hidden content. |
 
-The stdio MCP interface is for the caller. Its tools start, inspect, or stop runs. The model's own tools are the sandbox operations in the table. Each run has a 16-turn model limit and records decisions, guard blocks, the terminal status, and available token usage.
+`python -m billguard watch` runs the same controller on every new file in `inbox/` without a human in the loop; `stop --all` ends all of it. The stdio MCP interface is for the caller. Its tools start, inspect, or stop runs. The model's own tools are the sandbox operations in the table. Each run has a 16-turn model limit and records decisions, guard blocks, the terminal status, and available token usage.

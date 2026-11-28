@@ -8,6 +8,8 @@ import re
 from threading import Lock
 from uuid import uuid4
 
+from .monitor import line as monitor_line
+
 
 RUN_ID = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{8}')
 TERMINAL_EVENTS = {'stop', 'end', 'error'}
@@ -31,6 +33,7 @@ class Trace:
         self.path = directory / f'run-{self.run_id}.jsonl'
         self.handle = self.path.open('x', encoding='utf-8')
         self.watch = watch
+        self.started = utc_now()
         self.lock = Lock()
         self.finished = False
         self.seq = 0
@@ -67,7 +70,9 @@ class Trace:
             self.handle.flush()
             self.finished = kind in TERMINAL_EVENTS
             if self.watch:
-                print(f'[{self.run_id} #{self.seq}] {kind} {json.dumps(safe, ensure_ascii=True)}', flush=True)
+                text = monitor_line(self.run_id, (utc_now() - self.started).total_seconds(), kind, safe)
+                if text:
+                    print(text, flush=True)
             return True
 
     def close(self):

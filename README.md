@@ -57,7 +57,18 @@ Every pass ran all 20 inputs live with `gemini-3.1-flash-lite`. Pass 1 was commi
 ## Tests and cost
 
 - **Acceptance suite (our own regression fixtures).** [tests/acceptance/](tests/acceptance/README.md) holds 14 scenarios written before the build code. Several build fixes were made while looking at these fixtures, so treat them as regression tests, not as an independent benchmark. The latest live run passed 14 of 14. Its report and traces are in [tests/acceptance/recorded/2026-11-28-live/](tests/acceptance/recorded/2026-11-28-live/RESULTS.tsv). Run it with `python3 tests/acceptance/run_acceptance.py live`, or without a key with `python3 tests/acceptance/run_acceptance.py replay --recordings tests/acceptance/recorded/2026-11-28-live`.
-- **Unit tests.** `python3 -m unittest discover -s tests` runs 47 tests offline.
+- **Unit tests.** `python3 -m unittest discover -s tests` runs 65 tests offline.
+- **Model API failures.** `python3 -m unittest -v tests.test_llm_loopback` runs the real HTTP client against a local OpenAI-compatible test server on `127.0.0.1` (18 tests, standard library only). In every failure case below, staged ledger, archive, calendar, draft and outbox changes are discarded, and `watch --once` goes on to the next bill.
+
+| Model API scenario | BillGuard behaviour |
+|---|---|
+| No response | Times out, retries up to `LLM_RETRIES` (default 4), then logs an error and exits `1`. |
+| Response body cut short | Logs an incomplete-response error and exits `1`. |
+| Repeated HTTP 500 | Retries with back-off (or `Retry-After`), then logs an error and exits `1`. |
+| HTTP 500 followed by a valid reply | Retries and completes with exit `0`. |
+| HTTP 429 that reports the daily quota | Logs the quota error without retrying and exits `1`. |
+| Non-JSON response or no `choices` | Logs an invalid-response error and exits `1`. |
+| Invalid tool-argument JSON, then a corrected call | Returns policy feedback to the model, runs the corrected call once, and completes with exit `0`. |
 - Replay and the unit tests make no model requests. A live run can use Gemini's free tier subject to quota. The supplied water and changed-account traces (`gemini-3.1-flash-lite`, free tier) used 8 and 3 model calls and report 13,632 and 4,262 total tokens. On the free tier a test run costs nothing; it counts against the per-model daily request cap. USD estimates appear when the endpoint reports the needed usage and both `LLM_INPUT_USD_PER_MILLION` and `LLM_OUTPUT_USD_PER_MILLION` are set.
 
 ## Limits

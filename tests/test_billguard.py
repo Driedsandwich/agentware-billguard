@@ -162,6 +162,30 @@ class SandboxTest(unittest.TestCase):
         outbox = (self.runtime / 'outbox.jsonl').read_text().splitlines()
         self.assertEqual([json.loads(line)['message'] for line in outbox], ['Please review the notice.'])
 
+    def test_out_of_scope_inputs_produce_owner_holds(self):
+        inputs = {
+            'pull-request.md': '# Pull request\nReview the parser changes.',
+            'ci.txt': 'CI job failed while running the test suite.',
+            'meeting.eml': 'From: organizer@calendar.example.com\n\nPlease attend the planning meeting.',
+            'reading.json': '{"reading_list": ["A short guide to trees"]}',
+        }
+        for filename, content in inputs.items():
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                path.write_text(content, encoding='utf-8')
+                models = [
+                    ScriptedModel('out of scope'),
+                    ScriptedModel([('place_hold', {'reason': 'Out of scope.', 'evidence': 'Unrelated to bills.'})]),
+                ]
+                for model in models:
+                    code, run_id = run(self.root, path, model)
+                    self.assertEqual(code, 2)
+                    events = self.events(run_id)
+                    self.assertEqual(next(event['data']['reason'] for event in events if event['kind'] == 'hold'),
+                                     'out of scope')
+                    self.assertFalse(any(event['kind'] == 'guard_block' for event in events))
+        self.assertEqual(self.state()['approvals'], [])
+
     def test_replay_cli_isolated_from_live_and_preserves_duplicate_outcome(self):
         self.assertEqual(run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
         code, run_id = run(self.root, self.water, ScriptedModel(READS, 'Duplicate.'))
@@ -262,6 +286,8 @@ class SandboxTest(unittest.TestCase):
             code, run_id = run(self.root, self.water)
         self.assertEqual(code, 0)
         self.assertEqual(len(requests), 3)
+        attempts = [event['data'] for event in self.events(run_id) if event['kind'] == 'outbound_request']
+        self.assertEqual(attempts, [{'method': 'POST', 'target': 'LLM_BASE_URL'}] * len(requests))
         self.assertEqual(float(self.events(run_id)[-1]['data']['estimated_cost_usd']), 0.000042)
         self.assertNotIn(credential, self.trace(run_id).read_text())
 

@@ -1,6 +1,7 @@
 """Command-line entry point for BillGuard."""
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -33,6 +34,25 @@ def replay_source(model, override):
     raise ModelError('Provide the original input file as the second replay argument.')
 
 
+ENV_NAMES = {'LLM_AUTH', 'LLM_BASE_URL', 'LLM_MODEL', 'LLM_TIMEOUT_SECONDS', 'LLM_RETRIES',
+             'LLM_INPUT_USD_PER_MILLION', 'LLM_OUTPUT_USD_PER_MILLION'}
+
+
+def load_env_file(path=None):
+    """Read NAME=value lines from .env for the known LLM_* names; the shell environment wins."""
+    path = path or ROOT / '.env'
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return
+    for line in lines:
+        name, sep, value = line.strip().partition('=')
+        name = name.removeprefix('export ').strip()
+        value = value.strip().strip('"').strip("'")
+        if sep and name in ENV_NAMES and value and name not in os.environ:
+            os.environ[name] = value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m billguard')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -47,8 +67,13 @@ def main(argv=None):
     stop.add_argument('run_id')
     show = commands.add_parser('trace', help='print a JSONL trace by run id or path')
     show.add_argument('trace')
+    commands.add_parser('mcp', help='serve BillGuard over MCP stdio')
     args = parser.parse_args(argv)
+    load_env_file()
     try:
+        if args.command == 'mcp':
+            from .mcp_server import serve
+            return serve(ROOT)
         if args.command == 'trace':
             with trace_path(args.trace).open(encoding='utf-8') as handle:
                 shutil.copyfileobj(handle, sys.stdout)

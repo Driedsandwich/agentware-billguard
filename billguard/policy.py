@@ -5,6 +5,7 @@ from decimal import Decimal
 import re
 
 
+
 class Blocked(ValueError):
     pass
 
@@ -21,6 +22,11 @@ TOOL_SPEC = {
     'notify_owner': ('Stage a message in the local sandbox outbox.', {'message': 500}),
 }
 WRITES = {'record_entry', 'file_document', 'schedule_due', 'draft_payment'}
+OUT_OF_SCOPE = 'out of scope'
+
+
+def is_scope_decline(text):
+    return text.strip().casefold().removesuffix('.') == OUT_OF_SCOPE
 
 
 def tool_definitions():
@@ -162,8 +168,11 @@ def reconcile(document, state):
     vendor, reason = vendor_for(fields, state['vendors'])
     if reason:
         return failure(reason)
-    if 'contact' in fields and fields['contact'].casefold() != vendor['registered_contact'].casefold():
-        return failure('Sender or contact differs from the registered contact.')
+    if 'contact' in fields:
+        contact = fields['contact'].casefold()
+        registered_contact = vendor['registered_contact'].casefold()
+        if contact != registered_contact:
+            return failure('Sender or contact differs from the registered contact.')
     for key in ('bill_number', 'period', 'due_date', 'bank_account', 'total'):
         if key not in fields:
             return failure(f'Missing {key}.')

@@ -22,7 +22,7 @@ RUNTIME = Path("sandbox/runtime/state.json")
 TRACE_GLOB = "run-*.jsonl"
 KINDS = {
     "input", "observe", "decide", "tool_call", "tool_result", "guard_block",
-    "hold", "stop", "end", "error",
+    "hold", "stop", "end", "error", "outbound_request",
 }
 STATE_TOOLS = {
     "ledger": "record_entry",

@@ -10,8 +10,8 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
-DEFAULT_URL = 'https://api.mistral.ai/v1'
-DEFAULT_MODEL = 'mistral-small-latest'
+DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
+DEFAULT_MODEL = 'gemini-3.5-flash'
 RESPONSE_LIMIT = 2 * 1024 * 1024
 
 
@@ -120,13 +120,14 @@ def backoff_seconds(retry_after, attempt):
     return min(60.0, 5.0 * (2 ** attempt))
 
 class LiveModel:
-    def __init__(self):
+    def __init__(self, on_request=None):
         self.name = os.environ.get('LLM_MODEL') or DEFAULT_MODEL
         self.url = endpoint(os.environ.get('LLM_BASE_URL') or DEFAULT_URL)
         self.auth = os.environ.get('LLM_AUTH', '').strip()
         self.input_rate = parse_rate('LLM_INPUT_USD_PER_MILLION')
         self.output_rate = parse_rate('LLM_OUTPUT_USD_PER_MILLION')
         self.opener = build_opener(ProxyHandler({}), NoRedirects())
+        self.on_request = on_request
         try:
             self.retries = min(6, max(0, int(os.environ.get('LLM_RETRIES') or 4)))
         except ValueError:
@@ -147,6 +148,8 @@ class LiveModel:
         })
         raw = None
         for attempt in range(self.retries + 1):
+            if self.on_request is not None:
+                self.on_request()
             try:
                 with self.opener.open(request, timeout=self.timeout) as response:
                     raw = response.read(RESPONSE_LIMIT + 1)

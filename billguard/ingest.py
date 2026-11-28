@@ -12,6 +12,8 @@ from math import isfinite
 from pathlib import Path
 import re
 
+NO_BILL_FIELDS = 'Input has no recognizable bill fields.'
+
 
 MAX_BYTES = 1_048_576
 FILE_TYPES = {'.eml', '.html', '.csv', '.txt', '.json', '.md'}
@@ -387,7 +389,7 @@ def ingest(path: Path, root: Path) -> Document:
         if INVISIBLE.search(document.text) or INSTRUCTIONS.search(document.text):
             document.issues.append('Instruction-like or invisible normalized content.')
         if not document.fields:
-            document.issues.append('Input has no recognizable bill fields.')
+            document.issues.append(NO_BILL_FIELDS)
         document.text.encode('utf-8', errors='strict')
     except InvalidInput as error:
         document.issues.append(str(error))

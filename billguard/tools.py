@@ -93,6 +93,8 @@ class RunTools:
         return sha256(source).hexdigest()
 
     def place_hold(self, reason, evidence):
+        if policy.is_scope_decline(reason):
+            reason = policy.OUT_OF_SCOPE
         result = self.stage('place_hold', 'holds', {
             'run_id': self.run_id, 'subject_id': self.subject_id, 'source': self.document.path,
             'reason': reason, 'evidence': evidence,

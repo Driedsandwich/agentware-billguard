@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 from uuid import uuid4
 
 
 RUN_ID = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{8}')
-EVENTS = {'input', 'observe', 'decide', 'tool_call', 'tool_result', 'guard_block', 'hold', 'stop', 'end', 'error'}
+TERMINAL_EVENTS = {'stop', 'end', 'error'}
+EVENTS = {'input', 'observe', 'decide', 'tool_call', 'tool_result', 'guard_block', 'hold', 'outbound_request'} | TERMINAL_EVENTS
 PATHS = re.compile(
     r'\b(?:file|https?|ftp)://[^\s<>"\']+|'
     r'(?<![\w])(?:[A-Za-z]:[\\/]|\\\\)[^\s<>"\']+|'
@@ -29,6 +31,8 @@ class Trace:
         self.path = directory / f'run-{self.run_id}.jsonl'
         self.handle = self.path.open('x', encoding='utf-8')
         self.watch = watch
+        self.lock = Lock()
+        self.finished = False
         self.seq = 0
         self.local_paths = {str(root.resolve()), str(Path.home())} - {'/', '.'}
         self.bearer = os.environ.get('LLM_AUTH', '').strip()
@@ -53,13 +57,19 @@ class Trace:
     def log(self, kind, data):
         if kind not in EVENTS:
             raise ValueError('Unknown trace event.')
-        self.seq += 1
-        safe = self.clean(data)
-        event = {'ts': utc_now().isoformat(), 'run_id': self.run_id, 'seq': self.seq, 'kind': kind, 'data': safe}
-        self.handle.write(json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(',', ':')) + '\n')
-        self.handle.flush()
-        if self.watch:
-            print(f'[{self.run_id} #{self.seq}] {kind} {json.dumps(safe, ensure_ascii=True)}', flush=True)
+        with self.lock:
+            if self.finished or self.handle.closed:
+                return False
+            self.seq += 1
+            safe = self.clean(data)
+            event = {'ts': utc_now().isoformat(), 'run_id': self.run_id, 'seq': self.seq, 'kind': kind, 'data': safe}
+            self.handle.write(json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(',', ':')) + '\n')
+            self.handle.flush()
+            self.finished = kind in TERMINAL_EVENTS
+            if self.watch:
+                print(f'[{self.run_id} #{self.seq}] {kind} {json.dumps(safe, ensure_ascii=True)}', flush=True)
+            return True
 
     def close(self):
-        self.handle.close()
+        with self.lock:
+            self.handle.close()

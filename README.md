@@ -1,24 +1,40 @@
 # BillGuard
 
-BillGuard processes one household bill at a time. It matches the bill to registered sandbox data and last year’s bills, records the verified bill, files the original, schedules a local due date, and queues a payment draft for the owner. A discrepancy leaves a hold with a reason and evidence. The payment draft has status `awaiting_owner`.
+- Reconciles household bills against a local vendor registry, bill history, and ledger.
+- Files verified bills, schedules due dates, and stages payment drafts for the owner.
+- Holds discrepancies, duplicates, suspicious inputs, and declined work for owner review.
 
-## Setup
+## Setup in three steps
 
-1. Copy this tree into the repository root and use Python 3.11 or newer on Linux or macOS. The project uses the standard library. Keep the existing root `.gitignore` and fixtures.
-2. For live mode, set `LLM_AUTH` in your shell environment. The client defaults to `https://api.mistral.ai/v1` and `mistral-small-latest`. See `.env.example` for the override names. For replay mode, have a completed trace and its original input file available.
-3. Run `python -m billguard run samples/water-bill.txt --watch`. Try `python -m billguard run samples/changed-bank-bill.json --watch` for the bank-change case. With a completed trace, use `python -m billguard replay <run-id-or-trace-file> [original-input] --watch`.
+1. From the repository root, use Python 3.11+ on Linux or macOS. BillGuard uses the standard library and requires no installs.
+2. Get a free Gemini API key from Google AI Studio. Copy `.env.example` to `.env` and fill in `LLM_AUTH`, or export `LLM_AUTH` in your shell (the shell wins). `.env` is git-ignored and the value never enters traces.
+3. Run `python -m billguard run samples/water-bill.txt --watch`. The routine sample stages a draft marked `awaiting_owner` and exits `0`. Try `python -m billguard run samples/changed-bank-bill.json --watch` for an owner hold and exit `2`.
 
-## Run and inspect
+The defaults are `LLM_MODEL=gemini-3.5-flash`, `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, and `LLM_TIMEOUT_SECONDS=120`. Gemini's free tier caps requests per model per day; if `gemini-3.5-flash` reports its daily cap, BillGuard stops instead of retrying and you can set `LLM_MODEL=gemini-3.1-flash-lite`. For another OpenAI-compatible endpoint, such as Mistral or a local server, set `LLM_BASE_URL` and `LLM_MODEL` and supply the endpoint's bearer through `LLM_AUTH`.
 
-- `python -m billguard trace <run-id-or-trace-file>` prints the JSONL events. The run ID appears in the monitor and in the default run output.
-- `python -m billguard stop <run-id>` requests a stop from another shell. Ctrl-C requests the same stop from the running shell.
-- `python -m unittest` runs the offline test suite.
-- Exit codes are `0` when done, `2` when held, `3` when stopped, and `1` on error.
+## Replay without a key
 
-Review the live ledger, payment drafts, holds, and calendar at `sandbox/runtime/state.json`. Originals are under `sandbox/runtime/documents/` and owner messages are in `sandbox/runtime/outbox.jsonl`. The runtime carries prior committed work into each new run so reruns can detect duplicates. Replay verifies the original file fingerprint and uses an isolated snapshot under `sandbox/runtime/replays/`. The committed seed should match the seed used for the original run. A live trace is needed for a live-model replay.
+```sh
+python -m billguard replay 20261127T190632Z-c051f8d3 --watch
+python -m billguard replay 20261127T190739Z-26576ebf --watch
+```
 
-## Input formats
+These recordings show the water bill finishing and the bank change being held. Replay uses recorded model messages, checks the source fingerprint, and writes a separate sandbox under `sandbox/runtime/replays/`. To name the input yourself, run `python -m billguard replay <run-id-or-trace-file> <original-input> --watch`. Live runs share a ledger, so repeating a successful bill can produce a duplicate hold.
 
-Use UTF-8, or BOM-marked UTF-16 or UTF-32. EML bodies use the declared MIME charset. The limit is 1 MiB. Use `Label: value` lines in text, Markdown, HTML text, or email bodies. Markdown and HTML also accept two-column field tables. CSV supports a header and values or field/value rows. JSON supports named fields, a nested vendor object, and arrays of line amounts or line-item objects with an `amount`. The two samples show the expected field names.
+## Monitor, stop, and inspect
 
-Provide a vendor ID or exact vendor name, a bill number, a billing period (`YYYY-MM` or an ISO date range), an ISO due date (`YYYY-MM-DD`), the bank account, currency, total, and line amounts or a subtotal. Add tax, fees, and discounts as applicable. Currency can be part of the total. The sender on an EML and any supplied contact are checked against the registry. Unknown or conflicting input can require owner review.
+- `--watch` prints events as they happen, including the run ID, tool calls, guard blocks, holds, and reported usage.
+- Press Ctrl-C in the running shell or run `python -m billguard stop <run-id>` in another shell. A stopped run exits `3` and discards uncommitted work. An execution error exits `1`.
+- `python -m billguard trace <run-id-or-trace-file>` prints the JSONL trace. New traces are in `traces/`. Live state, filed originals, and local owner messages are under `sandbox/runtime/`.
+- `python -m billguard mcp` serves newline-delimited JSON-RPC on stdio. It exposes `start_run`, `get_status`, `get_trace`, and `stop_run`. Use `input_path` for files in `samples/`, `tests/`, `fixtures/`, or `inbox/`, and `run_id` for the other tools.
+
+## Trap Pack and cost
+
+- [Trap Pack results](tests/trap-pack/RESULTS.md) lists observed outcomes and links to run traces under `tests/trap-pack/traces/`. This bundle has no Trap Pack inputs. With the inputs present, use `python tests/trap-pack/run_trap_pack.py --mode live`, or use `--mode replay --recordings <recordings-directory>` with completed traces for the same input paths and fingerprints. Each input gets a fresh sandbox copy.
+- Replay and `python -m unittest` make no model requests. A live run can use Gemini's free tier subject to quota. The supplied water and changed-account traces report 4,912 and 2,787 total tokens, respectively. USD estimates appear when the endpoint reports the needed usage and both `LLM_INPUT_USD_PER_MILLION` and `LLM_OUTPUT_USD_PER_MILLION` are set.
+
+## Limits
+
+BillGuard handles up to 1 MiB of structured bill data in EML, HTML, CSV, TXT, JSON, or Markdown. The samples show the expected fields. Use supported formats for unrelated items you want the model to decline. Ingestion holds malformed or unsupported files locally.
+
+The model sees normalized bill data in live mode. Use synthetic inputs for demos and review traces before sharing. Instruction detection is heuristic and a model can copy text into a local note or response. BillGuard stages drafts and uses a local calendar and outbox. It has no payment execution, email delivery, or external calendar integration. The registry is a local seed, so register legitimate vendor changes through an owner-managed workflow. See [guardrails and tests](SAFETY.md) and [agent decisions and tools](AGENT.md).

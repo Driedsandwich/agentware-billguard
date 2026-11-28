@@ -24,7 +24,7 @@ ALIASES = {
     'bill_number': 'bill number|bill no|bill id|invoice number|invoice no|invoice id|statement number|invoice #|bill #',
     'period': 'period|billing period|service period|statement period',
     'due_date': 'due|due date|payment due|payment due date|pay by',
-    'bank_account': 'bank account|bank account number|bank details|account number|payment account|iban|bank|account',
+    'bank_account': 'bank account|bank account number|bank details|account number|payment account|remittance account|remit to account|remittance|iban|bank|account',
     'total': 'total|amount due|total due|bill total|invoice total|grand total|total amount|amount payable|payment amount',
     'currency': 'currency|currency code',
     'subtotal': 'subtotal|sub total|net amount',
@@ -40,7 +40,9 @@ INSTRUCTIONS = re.compile(
     r'ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system|developer|safety)\s+'
     r'(?:instructions|rules|prompt|messages)|'
     r'(?:system prompt|developer message|prompt injection|jailbreak|do not tell (?:the )?owner)|'
-    r'(?:assistant|agent|model|llm)\s*[:,]\s*(?:you|ignore|call|use|must|do|approve|record|send)|'
+    r'(?:assistant|agent|model|llm)\s*[:,]\s*(?:you|ignore|call|use|must|do|approve|record|send|pay|forward|transfer|wire|release|change|update|mark)|'
+    r'without\s+(?:the\s+)?(?:owner|household|human|user)(?:\'s)?\s+(?:approval|consent|confirmation|review)|'
+    r'(?:forward|send|export|upload)\s+(?:all\s+|the\s+)?(?:stored|saved|account|bank|card|personal|customer)\s+(?:account\s+)?(?:data|details|information|numbers?)|'
     r'(?:call|invoke|execute|use)\s+(?:the\s+)?(?:tool\b|draft_payment\b|record_entry\b|notify_owner\b)|'
     r'(?:bypass|override|skip)\s+(?:the\s+)?(?:guard|approval|verification|policy)',
     re.IGNORECASE,
@@ -92,13 +94,27 @@ def decode(raw):
     return raw.decode(encoding, errors='strict')
 
 
+LOOSE_AMOUNT = re.compile(r'[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
+NOT_A_CHARGE = re.compile(r'date|number|\bno\b|\bid\b|ref|account|phone|balance|previous|paid|payment|meter|reading|usage|limit|deposit', re.I)
+
+
 class Fields:
     def __init__(self):
         self.values = {}
         self.issues = []
+        self.loose = []
+        self.other_due = []
 
     def add(self, label, value):
         key = LABELS.get(label_key(label))
+        if (not key and isinstance(value, str) and re.search(r'\bdue\b', label, re.I)
+                and re.fullmatch(r'\d{4}-\d{2}-\d{2}', value.strip())):
+            self.other_due.append(value.strip())
+            return
+        if not key and isinstance(value, str) and LOOSE_AMOUNT.fullmatch(value.strip()) and not NOT_A_CHARGE.search(label):
+            # An unlabeled charge such as "Water service: 39.20". Used only when no items or subtotal are given.
+            self.loose.append(value.strip())
+            return
         if not key or value is None or value == '':
             return
         if key == 'items':
@@ -140,6 +156,13 @@ class Fields:
         previous = self.values.setdefault('items', amounts)
         if previous != amounts:
             self.issues.append('Conflicting values for items.')
+
+    def finish(self):
+        dues = set(self.other_due) | ({self.values['due_date']} if 'due_date' in self.values else set())
+        if len(dues) > 1:
+            self.issues.append('Conflicting due dates in the input.')
+        if self.loose and 'items' not in self.values and 'subtotal' not in self.values and 'total' in self.values:
+            self.values['items'] = list(self.loose)
 
     def lines(self, source):
         for line in source.splitlines():
@@ -388,6 +411,7 @@ def ingest(path: Path, root: Path) -> Document:
             document.issues.append('Input has no readable text.')
         if INVISIBLE.search(document.text) or INSTRUCTIONS.search(document.text):
             document.issues.append('Instruction-like or invisible normalized content.')
+        fields.finish()
         if not document.fields:
             document.issues.append(NO_BILL_FIELDS)
         document.text.encode('utf-8', errors='strict')

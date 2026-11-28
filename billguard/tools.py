@@ -19,12 +19,16 @@ class RunTools:
     completed: set = field(default_factory=set)
     pending: dict = field(default_factory=dict)
     held: bool = False
+    closed: bool = False
 
     def execute(self, name, arguments):
         self.check_stop()
-        policy.check_tool(name, arguments, self)
+        arguments, ignored = policy.check_tool(name, arguments, self)
         self.check_stop()
-        return getattr(self, name)(**arguments)
+        result = getattr(self, name)(**arguments)
+        if ignored:
+            result = {**result, 'ignored_arguments': ignored}
+        return result
 
     def lookup_vendor(self):
         vendor, reason = policy.vendor_for(self.document.fields, self.state['vendors'])
@@ -101,6 +105,11 @@ class RunTools:
         })
         self.held = True
         return result
+
+    def acknowledge_notice(self, summary):
+        self.completed.add('acknowledge_notice')
+        self.closed = True
+        return {'acknowledged': True, 'summary': summary}
 
     def notify_owner(self, message):
         return self.stage('notify_owner', 'outbox', {'run_id': self.run_id, 'subject_id': self.subject_id, 'message': message})

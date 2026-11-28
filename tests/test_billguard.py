@@ -56,6 +56,7 @@ class SandboxTest(unittest.TestCase):
         self.water = self.root / 'samples' / 'water-bill.txt'
         self.changed = self.root / 'samples' / 'changed-bank-bill.json'
         self.runtime = self.root / 'sandbox' / 'runtime'
+        self.seed_ledger = json.loads((self.root / 'sandbox' / 'seed' / 'state.json').read_text())['ledger']
 
     def trace(self, run_id):
         return self.root / 'traces' / f'run-{run_id}.jsonl'
@@ -80,9 +81,10 @@ class SandboxTest(unittest.TestCase):
         for _ in range(2):
             code, run_id = run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))
             self.assertEqual(code, 2)
-            self.assertIn('Duplicate vendor', next(row for row in self.events(run_id) if row['kind'] == 'hold')['data']['reason'])
+            self.assertIn('Duplicate of a bill', next(row for row in self.events(run_id) if row['kind'] == 'hold')['data']['reason'])
         state = self.state()
-        for collection in ('ledger', 'calendar', 'approvals', 'documents', 'holds'):
+        self.assertEqual(len(state['ledger']), len(self.seed_ledger) + 1)
+        for collection in ('calendar', 'approvals', 'documents', 'holds'):
             self.assertEqual(len(state[collection]), 1)
         self.assertEqual((self.runtime / state['documents'][0]['file']).read_bytes(), self.water.read_bytes())
 
@@ -149,7 +151,7 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('Bank account differs', self.state()['holds'][0]['reason'])
         self.assertEqual(self.state()['approvals'], [])
-        self.assertEqual(self.state()['ledger'], [])
+        self.assertEqual(self.state()['ledger'], self.seed_ledger)
         self.assertTrue(any(event['kind'] == 'guard_block' for event in self.events(run_id)))
 
     def test_model_hold_rolls_back_staged_work_and_uses_local_outbox(self):
@@ -157,7 +159,8 @@ class SandboxTest(unittest.TestCase):
                               ('place_hold', {'reason': 'Owner review requested.', 'evidence': 'A notice accompanies the bill.'})],
                               'This turn should not run.')
         self.assertEqual(run(self.root, self.water, model)[0], 2)
-        for collection in ('ledger', 'calendar', 'approvals', 'documents'):
+        self.assertEqual(self.state()['ledger'], self.seed_ledger)
+        for collection in ('calendar', 'approvals', 'documents'):
             self.assertEqual(self.state()[collection], [])
         outbox = (self.runtime / 'outbox.jsonl').read_text().splitlines()
         self.assertEqual([json.loads(line)['message'] for line in outbox], ['Please review the notice.'])
@@ -198,11 +201,11 @@ class SandboxTest(unittest.TestCase):
         self.assertIn('estimated_cost_usd', output.getvalue())
         self.assertEqual((self.runtime / 'state.json').read_bytes(), original)
         replay_state = next((self.runtime / 'replays').glob('*/state.json'))
-        self.assertIn('Duplicate vendor', json.loads(replay_state.read_text())['holds'][0]['reason'])
+        self.assertIn('Duplicate of a bill', json.loads(replay_state.read_text())['holds'][0]['reason'])
 
     def test_all_six_types_normalize_and_reconcile(self):
         fields = {'Vendor ID': 'v-water', 'Bill number': 'BW-2026-11', 'Billing period': '2026-11',
-                  'Due date': '2026-12-14', 'Bank account': '0000001042', 'Total': '58.30 USD', 'Subtotal': '58.30'}
+                  'Due date': '2026-12-14', 'Bank account': 'TEST-WATER-1101', 'Total': '58.30 USD', 'Subtotal': '58.30'}
         lines = '\n'.join(f'{key}: {value}' for key, value in fields.items())
         csv_file = io.StringIO(newline='')
         csv.writer(csv_file).writerows([fields.keys(), fields.values()])
@@ -274,7 +277,7 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(body['model'], 'unit-test-model')
             self.assertEqual(body['messages'][0]['role'], 'system')
             document = json.loads(body['messages'][1]['content'])['document']
-            self.assertEqual(document['fields']['bank_account'], '0000001042')
+            self.assertEqual(document['fields']['bank_account'], 'TEST-WATER-1101')
             reply = scripted.complete(body['messages'], body['tools'])
             return io.BytesIO(json.dumps({'model': body['model'], 'choices': [{'message': reply.message}],
                                           'usage': reply.usage}).encode())

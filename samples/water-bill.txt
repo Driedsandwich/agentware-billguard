@@ -6,7 +6,7 @@ Contact: billing@water.example.com
 Bill number: BW-2026-11
 Billing period: 2026-11
 Due date: 2026-12-14
-Bank account: 0000001042
+Bank account: TEST-WATER-1101
 Currency: USD
 Line items: 32.50; 22.00
 Subtotal: 54.50

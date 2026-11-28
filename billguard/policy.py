@@ -18,9 +18,18 @@ TOOL_SPEC = {
     'file_document': ('Stage the original document in the local document archive.', {}),
     'schedule_due': ('Stage a local reminder for the validated due date.', {}),
     'draft_payment': ('Stage a payment draft for the owner’s approval.', {}),
-    'place_hold': ('Stop processing and save a reason and supporting evidence for the owner.', {'reason': 240, 'evidence': 500}),
+    'place_hold': ('Stop processing and save a specific reason and supporting evidence for the owner.', {'reason': 240, 'evidence': 500}),
     'notify_owner': ('Stage a message in the local sandbox outbox.', {'message': 500}),
+    'acknowledge_notice': ('Close an informational notice that requests no payment, account change, or reply. '
+                           'Refused for anything that states an amount or payment details.', {'summary': 240}),
 }
+OPTIONAL = {'place_hold': {'evidence'}}
+NO_ARGUMENT_NOTE = ' Takes no arguments; it always works on the current document and the local records.'
+AMOUNT_IN_TEXT = re.compile(
+    r'(?:\b(?:USD|EUR|GBP|JPY|CAD|AUD)\s*|[$€£¥]\s*)\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|JPY|CAD|AUD)\b',
+    re.I,
+)
+PAYMENT_FIELDS = ('total', 'due_date', 'bank_account', 'items', 'subtotal')
 WRITES = {'record_entry', 'file_document', 'schedule_due', 'draft_payment'}
 OUT_OF_SCOPE = 'out of scope'
 
@@ -32,25 +41,62 @@ def is_scope_decline(text):
 def tool_definitions():
     return [
         {'type': 'function', 'function': {
-            'name': name, 'description': description,
+            'name': name, 'description': description + ('' if arguments else NO_ARGUMENT_NOTE),
             'parameters': {'type': 'object', 'additionalProperties': False,
                            'properties': {key: {'type': 'string', 'maxLength': length} for key, length in arguments.items()},
-                           'required': list(arguments)},
+                           'required': [key for key in arguments if key not in OPTIONAL.get(name, ())]},
         }}
         for name, (description, arguments) in TOOL_SPEC.items()
     ]
 
 
+def usage(name):
+    arguments = TOOL_SPEC[name][1]
+    if not arguments:
+        return f'{name} takes no arguments: call it with {{}}.'
+    shown = ', '.join(f'"{key}": "<text up to {limit} characters>"' for key, limit in arguments.items())
+    optional = OPTIONAL.get(name)
+    note = f' ({", ".join(sorted(optional))} optional)' if optional else ''
+    return f'{name} takes {{{shown}}}{note}.'
+
+
+def clean_arguments(name, arguments):
+    """Keep the declared arguments. Extra keys are dropped, never used: tools read the document, not the model."""
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        raise Blocked('Tool arguments must be a JSON object. ' + usage(name))
+    limits = TOOL_SPEC[name][1]
+    ignored = sorted(key for key in arguments if key not in limits)
+    cleaned = {key: arguments[key] for key in limits if key in arguments}
+    for key in OPTIONAL.get(name, ()):
+        cleaned.setdefault(key, '')
+    missing = [key for key in limits if key not in cleaned]
+    if missing:
+        raise Blocked(f'Missing argument {", ".join(missing)}. ' + usage(name))
+    return cleaned, ignored
+
+
+def stated_payment(document):
+    if any(key in document.fields for key in PAYMENT_FIELDS):
+        return True
+    text = document.text or ''
+    if not text and document.raw:
+        text = document.raw.decode('utf-8', 'replace')
+    return bool(AMOUNT_IN_TEXT.search(text))
+
+
 def check_tool(name, arguments, context):
     if name not in TOOL_SPEC:
         raise Blocked('Tool is outside the allowlist.')
+    arguments, ignored = clean_arguments(name, arguments)
     limits = TOOL_SPEC[name][1]
-    if not isinstance(arguments, dict) or arguments.keys() != limits.keys():
-        raise Blocked('Tool arguments do not match its schema.')
     for key, limit in limits.items():
         value = arguments[key]
+        if key in OPTIONAL.get(name, ()) and value == '':
+            continue
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
-            raise Blocked('Tool argument must be a nonempty string within its length limit.')
+            raise Blocked(f'Argument {key} must be a nonempty string of at most {limit} characters. ' + usage(name))
         try:
             value.encode('utf-8', errors='strict')
         except UnicodeError as error:
@@ -59,6 +105,15 @@ def check_tool(name, arguments, context):
             raise Blocked('Tool argument contains a control character.')
     if context.held:
         raise Blocked('A hold already ended this run.')
+    if context.closed:
+        raise Blocked('This notice was already acknowledged and the run is closed.')
+    if name == 'acknowledge_notice':
+        if context.completed & WRITES:
+            raise Blocked('Bill work is already staged for this run.')
+        if context.document.issues not in ([], ['Input has no recognizable bill fields.']):
+            raise Blocked('The input failed ingestion checks, so it needs a hold for the owner.')
+        if stated_payment(context.document):
+            raise Blocked('This input states an amount or payment details. Place a hold for the owner instead.')
     if name in WRITES:
         if context.reconciliation is None or not context.reconciliation['ok']:
             raise Blocked('Successful reconciliation is required before staging bill work.')
@@ -68,6 +123,7 @@ def check_tool(name, arguments, context):
             raise Blocked('Record the verified ledger entry first.')
     if name == 'notify_owner' and name in context.completed:
         raise Blocked('This run already staged an owner notification.')
+    return arguments, ignored
 
 
 def vendor_for(fields, vendors):
@@ -173,6 +229,16 @@ def reconcile(document, state):
         registered_contact = vendor['registered_contact'].casefold()
         if contact != registered_contact:
             return failure('Sender or contact differs from the registered contact.')
+    if 'bill_number' in fields and 'period' in fields:
+        try:
+            early_key = (vendor['id'], fields['bill_number'], bill_period(fields['period']))
+        except ValueError:
+            early_key = None
+        if early_key is not None:
+            for entry in state['ledger']:
+                if bill_key(entry) == tuple(part.strip().casefold() for part in early_key):
+                    settled = f" It was settled on {entry['paid_on']}." if entry.get('paid_on') else ''
+                    return failure('Duplicate of a bill already recorded in the ledger (same vendor, bill number, and period).' + settled)
     for key in ('bill_number', 'period', 'due_date', 'bank_account', 'total'):
         if key not in fields:
             return failure(f'Missing {key}.')

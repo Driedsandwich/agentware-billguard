@@ -173,9 +173,12 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
         tool_result('place_hold', result)
         active.clear()
 
-    def outbound_request():
+    def outbound_request(*, previous_http_status=None, retry_wait_seconds=None):
         check_stop()
-        if not trace.log('outbound_request', {'method': 'POST', 'target': 'LLM_BASE_URL'}):
+        data = {'method': 'POST', 'target': 'LLM_BASE_URL'}
+        if retry_wait_seconds is not None:
+            data.update(previous_http_status=previous_http_status, retry_wait_seconds=retry_wait_seconds)
+        if not trace.log('outbound_request', data):
             raise Stopped
 
     try:

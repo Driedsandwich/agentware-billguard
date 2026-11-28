@@ -10,7 +10,8 @@ import signal
 import tempfile
 from threading import Event, Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
+from urllib.error import HTTPError, URLError
 
 from billguard import ingest, policy
 from billguard.__main__ import main
@@ -351,3 +352,41 @@ class SandboxTest(unittest.TestCase):
         self.assertTrue(any(row['kind'] == 'guard_block' and row['data']['source'] == 'network'
                             for row in self.events(run_id)))
         self.assertFalse((self.runtime / 'state.json').exists())
+
+    def test_outbound_retry_traces_previous_status_and_wait(self):
+        def live_model_for_test(**kwargs):
+            model = LiveModel(**kwargs)
+            model.auth = ' '  # Satisfy the guard while Request and the opener are mocked.
+            return model
+
+        def response(message):
+            return io.BytesIO(json.dumps({'choices': [{'message': message}]}).encode())
+
+        scripted = ScriptedModel(READS, WRITES, 'Done.')
+        with patch.dict(os.environ, {'LLM_RETRIES': '3'}, clear=True), \
+                patch('billguard.controller.LiveModel', side_effect=live_model_for_test), \
+                patch('billguard.llm.Request'), patch('billguard.llm.build_opener') as opener, \
+                patch('billguard.llm.time') as clock:
+            clock.monotonic.side_effect = [10, 12.625, 20, 30, 33, 53]
+            opener.return_value.open.side_effect = [
+                HTTPError(None, 429, '', {'Retry-After': '2.5'}, None),
+                HTTPError(None, 503, '', {}, None),
+                URLError('temporary failure'),
+                *(response(scripted.complete([], []).message) for _ in range(3)),
+            ]
+            code, run_id = run(self.root, self.water)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(clock.sleep.call_args_list, [call(2.5), call(10.0), call(20.0)])
+        self.assertEqual(opener.return_value.open.call_count, 6)
+        attempts = [row['data'] for row in self.events(run_id) if row['kind'] == 'outbound_request']
+        initial = {'method': 'POST', 'target': 'LLM_BASE_URL'}
+        self.assertEqual(attempts, [
+            initial,
+            {**initial, 'previous_http_status': 429, 'retry_wait_seconds': 2.625},
+            {**initial, 'previous_http_status': 503, 'retry_wait_seconds': 10.0},
+            {**initial, 'previous_http_status': None, 'retry_wait_seconds': 20.0},
+            initial,
+            initial,
+        ])
+        self.assertEqual(run(self.root, self.water, ReplayModel(self.trace(run_id)))[0], 0)

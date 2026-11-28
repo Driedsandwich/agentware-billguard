@@ -146,10 +146,10 @@ class LiveModel:
         request = Request(self.url, data=body, method='POST', headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.auth,
         })
-        raw = None
+        retry = {}
         for attempt in range(self.retries + 1):
             if self.on_request is not None:
-                self.on_request()
+                self.on_request(**retry)
             try:
                 with self.opener.open(request, timeout=self.timeout) as response:
                     raw = response.read(RESPONSE_LIMIT + 1)
@@ -165,17 +165,19 @@ class LiveModel:
                     raise ModelError('Model daily quota exhausted (HTTP 429). Use another LLM_MODEL or replay mode.') from error
                 if 300 <= error.code < 400:
                     raise NetworkBlocked('Redirect blocked by the outbound network policy.') from error
-                if error.code in (429, 500, 502, 503) and attempt < self.retries:
-                    self.retried += 1
-                    time.sleep(backoff_seconds(retry_after, attempt))
-                    continue
-                raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
+                if error.code not in (429, 500, 502, 503) or attempt == self.retries:
+                    raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
+                previous_http_status = error.code
             except (URLError, OSError, ValueError) as error:
-                if isinstance(error, (TimeoutError, URLError)) and attempt < self.retries:
-                    self.retried += 1
-                    time.sleep(backoff_seconds(None, attempt))
-                    continue
-                raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
+                if not isinstance(error, (TimeoutError, URLError)) or attempt == self.retries:
+                    raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
+                previous_http_status, retry_after = None, None
+            self.retried += 1
+            delay = backoff_seconds(retry_after, attempt)
+            wait_started = time.monotonic()
+            time.sleep(delay)
+            retry = {'previous_http_status': previous_http_status,
+                     'retry_wait_seconds': time.monotonic() - wait_started}
         if len(raw) > RESPONSE_LIMIT:
             raise ModelError('Chat completions response exceeded 2 MiB.')
         try:

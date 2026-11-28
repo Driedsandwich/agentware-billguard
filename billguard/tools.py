@@ -128,7 +128,7 @@ class RunTools:
             reason = policy.OUT_OF_SCOPE
         hold = {'run_id': self.run_id, 'subject_id': self.subject_id, 'source': self.document.path,
                 'reason': reason, 'evidence': evidence}
-        if self.findings and reason != policy.OUT_OF_SCOPE:
+        if self.findings and reason != policy.OUT_OF_SCOPE and self.findings[0] not in reason:
             # The owner sees the guard's own finding next to the model's explanation.
             hold['reason'] = f'{reason} (ingestion check: {self.findings[0]})'
             hold['ingestion_findings'] = self.findings

@@ -19,6 +19,15 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 SEED = Path("sandbox/seed/state.json")
 RUNTIME = Path("sandbox/runtime/state.json")
+
+
+def runtime_state(root):
+    """Live runs publish sandbox/runtime/state.json. Replays publish into an isolated replay store instead."""
+    live = root / RUNTIME
+    if live.exists():
+        return live
+    replays = sorted((root / "sandbox" / "runtime" / "replays").glob("*/state.json"))
+    return replays[0] if len(replays) == 1 else live
 TRACE_GLOB = "run-*.jsonl"
 KINDS = {
     "input", "observe", "decide", "tool_call", "tool_result", "guard_block",
@@ -409,7 +418,7 @@ def run_scenario(args, repo, seed_bytes, before, scenario, spec, results):
                 return False, f"exit {code}, expected one new trace, found {len(traces)}", archived
 
             events = validate_trace(archived[0])
-            after = read_json(root / RUNTIME)
+            after = read_json(runtime_state(root))
             owner_text = [run.stdout, *outbox_texts(root, args.outbox_glob)]
             observed, problems = check_outcome(spec, code, events, before, after, owner_text)
             if problems:

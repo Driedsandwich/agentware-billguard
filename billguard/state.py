@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from .policy import bill_key
 from .trace import RUN_ID
 
 
@@ -65,7 +66,9 @@ class Store:
                     for key in STATE_KEYS - {'vendors', 'history'}:
                         state[key] = prior[key]
             if replay_ledger is not None:
-                state['ledger'] = replay_ledger
+                # The trace keeps only bill identities. Reuse the full seed row when the identity matches.
+                full = {bill_key(row): row for row in state['ledger']}
+                state['ledger'] = [full.get(bill_key(row), row) for row in replay_ledger]
             return state, revision
         except (OSError, ValueError, KeyError) as error:
             raise StateError('Sandbox state could not be opened or decoded.') from error

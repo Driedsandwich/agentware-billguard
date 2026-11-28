@@ -398,7 +398,8 @@
           "lookup_history",
           "reconcile",
           "file_document",
-          "notify_owner"
+          "notify_owner",
+          "acknowledge_notice"
         ],
         "must_not": [
           "record_entry",

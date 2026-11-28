@@ -25,7 +25,13 @@ def describe(kind, data):
         action = f" -> {data['action']}" if data.get('action') else ''
         return 'GUARD', _short(f"{where}: {data.get('reason')}{action}")
     if kind == 'outbound_request':
-        return 'model', f"request to {data.get('target')}"
+        request = f"request to {data.get('target')}"
+        wait = data.get('retry_wait_seconds')
+        if wait is not None:
+            status = data.get('previous_http_status')
+            reason = f'HTTP {status}' if status is not None else 'transport error'
+            request += f' (retry after {reason}, waited {wait:.2f}s)'
+        return 'model', request
     if kind == 'decide':
         message = data.get('message') or {}
         calls = [call['function']['name'] for call in message.get('tool_calls') or []]
@@ -65,7 +71,9 @@ def describe(kind, data):
         money = 'no USD estimate' if cost is None else f'USD {cost}'
         return label, f"exit {data.get('exit_code')}, {tokens} tokens, {money}"
     if kind == 'stop':
-        return 'STOPPED', f"exit {data.get('exit_code')}, cancelled: {', '.join(data.get('cancelled') or []) or 'nothing pending'}, nothing committed"
+        source = data.get('source') or 'unknown'
+        cancelled = ', '.join(data.get('cancelled') or []) or 'nothing pending'
+        return 'STOPPED', f"exit {data.get('exit_code')}, source: {source}, cancelled: {cancelled}, nothing committed"
     if kind == 'error':
         return 'ERROR', _short(f"exit {data.get('exit_code')}: {data.get('reason')}")
     return kind, _short(json.dumps(data, ensure_ascii=True))

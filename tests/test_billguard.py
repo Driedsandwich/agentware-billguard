@@ -17,6 +17,7 @@ from billguard import ingest, policy
 from billguard.__main__ import main
 from billguard.controller import run
 from billguard.llm import LiveModel, NetworkBlocked, NoRedirects, ReplayModel, Reply, endpoint
+from billguard.monitor import line as monitor_line
 from billguard.state import Store
 from billguard.tools import RunTools
 from billguard.trace import Trace
@@ -140,14 +141,16 @@ class SandboxTest(unittest.TestCase):
             signal.raise_signal(signal.SIGINT)
             return ingest.ingest(*args)
 
-        with patch('billguard.__main__.ROOT', self.root), redirect_stdout(io.StringIO()), \
+        output = io.StringIO()
+        with patch('billguard.__main__.ROOT', self.root), redirect_stdout(output), \
                 patch('billguard.controller.ingest', side_effect=interrupt_during_ingest):
-            self.assertEqual(main(['run', str(self.water)]), 3)
+            self.assertEqual(main(['run', str(self.water), '--watch']), 3)
         trace = next((self.root / 'traces').glob('run-*.jsonl'))
         stop = self.events(trace.stem.removeprefix('run-'))[-1]
         self.assertEqual(stop['kind'], 'stop')
         self.assertEqual(stop['data']['source'], 'sigint')
         self.assertGreaterEqual(stop['data']['stop_latency_seconds'], 0)
+        self.assertIn('STOPPED  exit 3, source: sigint', output.getvalue())
         self.assertFalse((self.runtime / 'current').exists())
 
     def test_legacy_or_unrecognized_stop_flag_records_unknown_source(self):
@@ -363,10 +366,11 @@ class SandboxTest(unittest.TestCase):
             return io.BytesIO(json.dumps({'choices': [{'message': message}]}).encode())
 
         scripted = ScriptedModel(READS, WRITES, 'Done.')
+        output = io.StringIO()
         with patch.dict(os.environ, {'LLM_RETRIES': '3'}, clear=True), \
                 patch('billguard.controller.LiveModel', side_effect=live_model_for_test), \
                 patch('billguard.llm.Request'), patch('billguard.llm.build_opener') as opener, \
-                patch('billguard.llm.time') as clock:
+                patch('billguard.llm.time') as clock, redirect_stdout(output):
             clock.monotonic.side_effect = [10, 12.625, 20, 30, 33, 53]
             opener.return_value.open.side_effect = [
                 HTTPError(None, 429, '', {'Retry-After': '2.5'}, None),
@@ -374,7 +378,7 @@ class SandboxTest(unittest.TestCase):
                 URLError('temporary failure'),
                 *(response(scripted.complete([], []).message) for _ in range(3)),
             ]
-            code, run_id = run(self.root, self.water)
+            code, run_id = run(self.root, self.water, watch=True)
 
         self.assertEqual(code, 0)
         self.assertEqual(clock.sleep.call_args_list, [call(2.5), call(10.0), call(20.0)])
@@ -389,4 +393,14 @@ class SandboxTest(unittest.TestCase):
             initial,
             initial,
         ])
+        self.assertIn('retry after HTTP 429, waited 2.62s', output.getvalue())
+        self.assertIn('retry after HTTP 503, waited 10.00s', output.getvalue())
+        self.assertIn('retry after transport error, waited 20.00s', output.getvalue())
         self.assertEqual(run(self.root, self.water, ReplayModel(self.trace(run_id)))[0], 0)
+
+    def test_watch_formats_older_events_without_optional_fields(self):
+        run_id = '20261128T000000Z-00000000'
+        outbound = monitor_line(run_id, 1, 'outbound_request', {'method': 'POST', 'target': 'LLM_BASE_URL'})
+        stop = monitor_line(run_id, 2, 'stop', {'exit_code': 3, 'cancelled': ['model_response']})
+        self.assertTrue(outbound.endswith('request to LLM_BASE_URL'))
+        self.assertIn('source: unknown, cancelled: model_response', stop)

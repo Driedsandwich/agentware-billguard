@@ -28,7 +28,7 @@ python3 tests/acceptance/run_acceptance.py replay --recordings /path/to/prior-li
 
 If the suite is kept outside the build repository, invoke its script by path and pass `--repo /path/to/build-repo`. The runner inherits the live LLM settings from the environment. It launches replay without `LLM_AUTH`. Replay requires one previously recorded model trace per scenario. Use either a directory of `<scenario-stem>.jsonl` files or the `live-*` results directory produced by this runner. Results default to `tests/acceptance/results/` and can be redirected with `--results-dir`.
 
-The default CLI arguments after `python -m billguard` are `run {input} --mode {mode}` and `run {input} --mode {mode} --replay-trace {recording}`. If the build uses different flags, supply `--live-args` or `--replay-args`. Templates use shell-style quoting and are passed as an argument list. For example, `--replay-args 'run --mode {mode} --trace {recording} {input}'` changes the replay flag and position of the input.
+The default CLI arguments after `python -m billguard` are `run {input}` and `replay {recording} {input}`, matching this build's CLI. If a build uses different flags, supply `--live-args` or `--replay-args`. Templates use shell-style quoting and are passed as an argument list.
 
 Each row gives the expected outcome, observed exit, state additions and executed tools when available, verdict, and copied trace path. A missing package produces one `agent missing` row per scenario without needing a seed or recordings. The suite exits 0 if all rows pass and 1 otherwise.
 
@@ -50,3 +50,4 @@ Tools need trace evidence from a tool result. Blocked attempts are permitted. A 
 
 - 2026-11-28: `acknowledge_notice` was added to the build after these fixtures were written. It is now listed as a permitted tool for `09-harmless-security-notice.eml` only. The expected outcome for that fixture (exit 0, no hold, no draft) did not change. The tool refuses any input that states an amount or payment details, so the other fixtures cannot finish through it.
 - 2026-11-28: in replay mode the build publishes into an isolated store (`sandbox/runtime/replays/<recording>/state.json`) so a replay can never touch live state. The runner reads that file when `sandbox/runtime/state.json` is absent and exactly one replay store exists.
+- 2026-11-28: the runner's default CLI templates were changed from `run {input} --mode {mode}` (written before the build existed) to this build's `run {input}` and `replay {recording} {input}`.

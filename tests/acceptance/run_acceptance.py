@@ -54,9 +54,9 @@ def parser():
     cli.add_argument("--results-dir", type=Path, default=HERE / "results",
                      help="parent directory for this invocation's copied traces")
     cli.add_argument("--timeout", type=float, default=120, help="seconds per scenario")
-    cli.add_argument("--live-args", default="run {input} --mode {mode}",
+    cli.add_argument("--live-args", default="run {input}",
                      help="argument template after python -m billguard")
-    cli.add_argument("--replay-args", default="run {input} --mode {mode} --replay-trace {recording}",
+    cli.add_argument("--replay-args", default="replay {recording} {input}",
                      help="argument template after python -m billguard")
     cli.add_argument("--outbox-glob", action="append", default=[],
                      help="additional repo-relative glob for owner outbox files")

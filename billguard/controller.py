@@ -42,6 +42,17 @@ SYSTEM = (
 )
 
 
+class Interrupt:
+    requested_at = None
+
+    def on_signal(self, signum, frame):
+        if self.requested_at is None:
+            self.requested_at = time.time()
+
+    def is_set(self):
+        return self.requested_at is not None
+
+
 def cancellable(work, check_stop):
     """Abandon in-flight work when the run is stopped. Workers cannot publish state."""
     result = Queue(maxsize=1)
@@ -141,8 +152,14 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
     started = time.time()
 
     def check_stop():
-        if interrupted.is_set() or store.flag(trace.run_id).is_file() or store.stop_all_since(started):
-            raise Stopped
+        if interrupted.is_set():
+            raise Stopped('sigint', getattr(interrupted, 'requested_at', None))
+        request = store.run_stop_request(trace.run_id)
+        if request is not None:
+            raise Stopped(*request)
+        requested_at = store.stop_all_requested_at(started)
+        if requested_at is not None:
+            raise Stopped('cli_stop_all', requested_at)
 
     def tool_result(name, result, **data):
         if result.get('staged') and CANARY in json.dumps(result, ensure_ascii=False):
@@ -256,10 +273,14 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
         code = 2 if context.held else 0
         trace.log('end', {'status': 'held' if context.held else 'done', 'exit_code': code, **usage.data()})
         return code, trace.run_id
-    except (Stopped, KeyboardInterrupt):
+    except (Stopped, KeyboardInterrupt) as error:
+        stop = error if isinstance(error, Stopped) else Stopped('sigint')
         if store is not None:
-            store.request_stop(trace.run_id)
-        trace.log('stop', {'cancelled': active, 'exit_code': 3, **usage.data()})
+            store.request_stop(trace.run_id, stop.source)
+        data = {'cancelled': active, 'exit_code': 3, 'source': stop.source, **usage.data()}
+        if stop.requested_at is not None:
+            data['stop_latency_seconds'] = max(0.0, time.time() - stop.requested_at)
+        trace.log('stop', data)
         return 3, trace.run_id
     except NetworkBlocked as error:
         trace.log('guard_block', {'source': 'network', 'reason': str(error)})

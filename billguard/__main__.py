@@ -6,9 +6,8 @@ from pathlib import Path
 import shutil
 import signal
 import sys
-from threading import Event
 
-from .controller import run
+from .controller import Interrupt, run
 from .llm import ModelError, ReplayModel
 from .state import StateError, Store
 from .trace import RUN_ID
@@ -91,13 +90,13 @@ def main(argv=None):
         if args.command == 'stop':
             if not args.run_id or RUN_ID.fullmatch(args.run_id) is None or not trace_path(args.run_id).is_file():
                 raise StateError('No trace found for this run id.')
-            Store(ROOT).request_stop(args.run_id)
+            Store(ROOT).request_stop(args.run_id, 'cli_stop')
             print(f'Stop requested for {args.run_id}.')
             return 0
         if args.command == 'watch':
             from .inbox import watch_inbox
-            interrupted = Event()
-            previous = signal.signal(signal.SIGINT, lambda signum, frame: interrupted.set())
+            interrupted = Interrupt()
+            previous = signal.signal(signal.SIGINT, interrupted.on_signal)
             try:
                 return watch_inbox(ROOT, args.folder, once=args.once, interval=args.interval,
                                    watch=not args.quiet, interrupted=interrupted)
@@ -105,12 +104,8 @@ def main(argv=None):
                 signal.signal(signal.SIGINT, previous)
         model = ReplayModel(trace_path(args.trace)) if args.command == 'replay' else None
         path = replay_source(model, args.input) if model is not None else args.input
-        interrupted = Event()
-
-        def on_interrupt(signum, frame):
-            interrupted.set()
-
-        previous = signal.signal(signal.SIGINT, on_interrupt)
+        interrupted = Interrupt()
+        previous = signal.signal(signal.SIGINT, interrupted.on_signal)
         try:
             code, run_id = run(ROOT, path, model, watch=args.watch, interrupted=interrupted, announce=True)
         finally:

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from secrets import token_hex
 import shutil
+import signal
 import tempfile
 from threading import Event, Thread
 import unittest
@@ -17,6 +18,7 @@ from billguard.controller import run
 from billguard.llm import LiveModel, NetworkBlocked, NoRedirects, ReplayModel, Reply, endpoint
 from billguard.state import Store
 from billguard.tools import RunTools
+from billguard.trace import Trace
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -120,6 +122,8 @@ class SandboxTest(unittest.TestCase):
                 self.assertEqual(result, [(3, run_id)])
                 events = self.events(run_id)
                 self.assertEqual(events[-1]['kind'], 'stop')
+                self.assertEqual(events[-1]['data']['source'], 'cli_stop')
+                self.assertGreaterEqual(events[-1]['data']['stop_latency_seconds'], 0)
                 self.assertEqual(events[-1]['data']['cancelled'], ['file_document', 'schedule_due', 'draft_payment'])
                 self.assertFalse((self.runtime / 'state.json').exists())
                 self.assertFalse((self.runtime / 'outbox.jsonl').exists())
@@ -129,6 +133,50 @@ class SandboxTest(unittest.TestCase):
                 runner.join(3)
             self.assertTrue(worker_finished.wait(3))
             self.assertEqual(staged_after_stop, [])
+
+    def test_cli_sigint_records_stop_source(self):
+        def interrupt_during_ingest(*args):
+            signal.raise_signal(signal.SIGINT)
+            return ingest.ingest(*args)
+
+        with patch('billguard.__main__.ROOT', self.root), redirect_stdout(io.StringIO()), \
+                patch('billguard.controller.ingest', side_effect=interrupt_during_ingest):
+            self.assertEqual(main(['run', str(self.water)]), 3)
+        trace = next((self.root / 'traces').glob('run-*.jsonl'))
+        stop = self.events(trace.stem.removeprefix('run-'))[-1]
+        self.assertEqual(stop['kind'], 'stop')
+        self.assertEqual(stop['data']['source'], 'sigint')
+        self.assertGreaterEqual(stop['data']['stop_latency_seconds'], 0)
+        self.assertFalse((self.runtime / 'current').exists())
+
+    def test_legacy_or_unrecognized_stop_flag_records_unknown_source(self):
+        store = Store(self.root)
+        for contents in (b'', b'unrecognized', b'\xff'):
+            with self.subTest(contents=contents):
+                trace = Trace(self.root)
+                flag = store.flag(trace.run_id)
+                flag.parent.mkdir(exist_ok=True)
+                flag.write_bytes(contents)
+                self.assertEqual(run(self.root, self.water, ScriptedModel(), trace=trace)[0], 3)
+                stop = self.events(trace.run_id)[-1]
+                self.assertEqual(stop['kind'], 'stop')
+                self.assertEqual(stop['data']['source'], 'unknown')
+                self.assertNotIn('stop_latency_seconds', stop['data'])
+
+    def test_run_stop_keeps_first_request_and_measures_from_its_flag(self):
+        trace = Trace(self.root)
+        store = Store(self.root)
+        with patch('billguard.__main__.ROOT', self.root), redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['stop', trace.run_id]), 0)
+        flag = store.flag(trace.run_id)
+        issued_at = flag.stat().st_mtime - 3.5
+        os.utime(flag, (issued_at, issued_at))
+        store.request_stop(trace.run_id, 'mcp_stop_run')
+        self.assertEqual(run(self.root, self.water, ScriptedModel(), trace=trace)[0], 3)
+        stop = self.events(trace.run_id)[-1]
+        self.assertEqual(stop['kind'], 'stop')
+        self.assertEqual(stop['data']['source'], 'cli_stop')
+        self.assertGreaterEqual(stop['data']['stop_latency_seconds'], 3.5)
 
     def test_trace_redacts_absolute_paths_and_keeps_replayable_calls(self):
         external = self.root.parent / (self.root.name + '.txt')

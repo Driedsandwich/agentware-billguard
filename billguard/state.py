@@ -14,6 +14,7 @@ from .trace import RUN_ID
 
 
 STATE_KEYS = {'vendors', 'ledger', 'history', 'approvals', 'holds', 'calendar', 'documents'}
+STOP_SOURCES = {'sigint', 'cli_stop', 'cli_stop_all', 'mcp_stop_run'}
 
 
 class StateError(RuntimeError):
@@ -21,7 +22,10 @@ class StateError(RuntimeError):
 
 
 class Stopped(Exception):
-    pass
+    def __init__(self, source='unknown', requested_at=None):
+        super().__init__(source)
+        self.source = source
+        self.requested_at = requested_at
 
 
 class Store:
@@ -57,16 +61,39 @@ class Store:
             self.stop_all_flag.touch()
 
     def stop_all_since(self, started):
-        try:
-            return self.stop_all_flag.stat().st_mtime >= started
-        except FileNotFoundError:
-            return False
+        return self.stop_all_requested_at(started) is not None
 
-    def request_stop(self, run_id):
+    def stop_all_requested_at(self, started):
+        try:
+            requested_at = self.stop_all_flag.stat().st_mtime
+        except FileNotFoundError:
+            return None
+        return requested_at if requested_at >= started else None
+
+    def run_stop_request(self, run_id):
+        flag = self.flag(run_id)
+        if not flag.is_file():
+            return None
+        try:
+            with flag.open('rb') as handle:
+                source = handle.read(32).decode('ascii').removesuffix('\n')
+                if source in STOP_SOURCES:
+                    return source, os.fstat(handle.fileno()).st_mtime
+        except (OSError, UnicodeError):
+            pass
+        return 'unknown', None
+
+    def request_stop(self, run_id, source='unknown'):
         flag = self.flag(run_id)
         with self.lock():
             flag.parent.mkdir(exist_ok=True)
-            flag.touch()
+            if flag.is_file():
+                return
+            # Readers check without the commit lock, so publish the complete flag together.
+            with tempfile.TemporaryDirectory(dir=flag.parent) as scratch:
+                temporary = Path(scratch) / 'flag'
+                temporary.write_text((source if source in STOP_SOURCES else 'unknown') + '\n', encoding='ascii')
+                temporary.replace(flag)
 
     def load(self, replay_ledger=None):
         try:

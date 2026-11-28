@@ -121,7 +121,7 @@ class Server:
         if name == 'stop_run':
             requested = entry.exit_code is None
             if requested:
-                Store(self.root).request_stop(value)
+                Store(self.root).request_stop(value, 'mcp_stop_run')
             return {**entry.status(), 'stop_requested': requested}
 
         events = []

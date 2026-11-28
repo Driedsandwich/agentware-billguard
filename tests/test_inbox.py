@@ -1,10 +1,14 @@
+from contextlib import redirect_stdout
+import io
 import json
 import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from billguard.__main__ import main
 from billguard.inbox import watch_inbox
 from billguard.state import Store
 from test_billguard import READS, WRITES, ScriptedModel
@@ -52,7 +56,9 @@ class InboxTest(unittest.TestCase):
         class StopsMidRun(ScriptedModel):
             def complete(self, messages, definitions):
                 if self.count:
-                    Store(root).request_stop_all()
+                    with patch('billguard.__main__.ROOT', root), redirect_stdout(io.StringIO()):
+                        if main(['stop', '--all']) != 0:
+                            raise AssertionError('The stop command failed.')
                     time.sleep(0.2)
                 return super().complete(messages, definitions)
 
@@ -61,6 +67,11 @@ class InboxTest(unittest.TestCase):
                            model_factory=factory, out=self.lines.append)
         self.assertEqual(code, 3)
         self.assertTrue(any('stopped' in line for line in self.lines))
+        trace = next((root / 'traces').glob('run-*.jsonl'))
+        stop = json.loads(trace.read_text().splitlines()[-1])
+        self.assertEqual(stop['kind'], 'stop')
+        self.assertEqual(stop['data']['source'], 'cli_stop_all')
+        self.assertGreaterEqual(stop['data']['stop_latency_seconds'], 0)
         state_file = self.root / 'sandbox' / 'runtime' / 'state.json'
         self.assertTrue(not state_file.exists() or self.state()['approvals'] == [])
 

@@ -6,6 +6,20 @@
 
 Demo video (85 s): https://youtu.be/UymDSHSuXAg. It shows the agent's own `--watch` terminal lines from live runs on 2026-11-28, including `stop --all` from a second shell. Scenes 1 and 4 are a terminal recording of one inbox session; scenes 2 and 3 are the same `--watch` lines rendered from the traces of an earlier inbox pass. Details are in [docs/demo/](docs/demo/README.md).
 
+## Where to check each judging criterion
+
+| Criterion | Where it is shown |
+|---|---|
+| Autonomy | `python3 -m billguard watch` processes every new file in `inbox/` with no human step; a routine bill goes from lookup to reconcile, record, file, schedule and an `awaiting_owner` payment draft (replay `20261128T024211Z-42e7f933`, 8 model calls). |
+| Usefulness | One household job, done end to end: checking bills against the registered vendor, last year's bills and the ledger, and holding a changed bank account, a duplicate or an arithmetic mismatch with the cause named. |
+| Reliability | The Trap Pack table below, the model API failure table, 14/14 acceptance scenarios, 65 offline unit tests. |
+| Engineering | Standard library only; typed tool allowlist checked in code ([SAFETY.md](SAFETY.md), [AGENT.md](AGENT.md)); keyless replay; a Linux check in [docs/platform-check.md](docs/platform-check.md). |
+| Demo | The 85-second video above; its sources are in [docs/demo/](docs/demo/README.md). |
+| Guardrails (bonus) | There is no payment tool; writes are refused until reconciliation passes; findings in a document close all bill writes ([SAFETY.md](SAFETY.md)). |
+| Live monitoring (bonus) | `--watch`: one line per step, tool call, decision and tokens so far. |
+| Kill switch (bonus) | `python3 -m billguard stop --all`; live trace `traces/run-20261128T175316Z-3211fae5.jsonl` (stopped during the model call, nothing committed). |
+| Audit trail (bonus) | One JSONL trace per run in `traces/` (input fingerprint, decisions, tool arguments and results, guard blocks, holds, stop source); `replay` reruns a finished trace without a key. |
+
 ## Setup in three steps
 
 1. From the repository root, use Python 3.11+ on Linux or macOS. BillGuard uses the standard library and requires no installs. A keyless check on Linux with Python 3.11 and 3.13 is in [docs/platform-check.md](docs/platform-check.md).

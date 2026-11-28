@@ -15,3 +15,5 @@ A fresh clone of commit `8176ecd` was checked on Linux x86_64 with Python 3.11.1
 | Stop flag | `python -m billguard stop --all`, then start `python -m billguard watch --once` | `Stop requested for every run and inbox watcher.`; the watcher started afterwards is not stopped, by design |
 
 Stopping a watcher that is already running is covered by the unit test `test_stop_all_during_a_run_stops_everything_and_commits_nothing`, which passed on both versions, and by the live trace `traces/run-20261128T033305Z-bd6936d4.jsonl`. Live model runs were not part of this check.
+
+Later commits added tests (65 at commit `40ee269`, including 18 model API failure tests against a local server); this Linux check was not rerun for them.

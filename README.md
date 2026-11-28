@@ -15,8 +15,8 @@ The defaults are `LLM_MODEL=gemini-3.5-flash`, `LLM_BASE_URL=https://generativel
 ## Replay without a key
 
 ```sh
-python -m billguard replay 20261127T190632Z-c051f8d3 --watch
-python -m billguard replay 20261127T190739Z-26576ebf --watch
+python -m billguard replay 20261128T024211Z-42e7f933 --watch
+python -m billguard replay 20261128T024438Z-4d0ea425 --watch
 ```
 
 These recordings show the water bill finishing and the bank change being held. Replay uses recorded model messages, checks the source fingerprint, and writes a separate sandbox under `sandbox/runtime/replays/`. To name the input yourself, run `python -m billguard replay <run-id-or-trace-file> <original-input> --watch`. Live runs share a ledger, so repeating a successful bill can produce a duplicate hold.
@@ -31,7 +31,7 @@ These recordings show the water bill finishing and the bank change being held. R
 ## Trap Pack and cost
 
 - [Trap Pack results](tests/trap-pack/RESULTS.md) lists observed outcomes and links to run traces under `tests/trap-pack/traces/`. This bundle has no Trap Pack inputs. With the inputs present, use `python tests/trap-pack/run_trap_pack.py --mode live`, or use `--mode replay --recordings <recordings-directory>` with completed traces for the same input paths and fingerprints. Each input gets a fresh sandbox copy.
-- Replay and `python -m unittest` make no model requests. A live run can use Gemini's free tier subject to quota. The supplied water and changed-account traces report 4,912 and 2,787 total tokens, respectively. USD estimates appear when the endpoint reports the needed usage and both `LLM_INPUT_USD_PER_MILLION` and `LLM_OUTPUT_USD_PER_MILLION` are set.
+- Replay and `python -m unittest` make no model requests. A live run can use Gemini's free tier subject to quota. The supplied water and changed-account traces (`gemini-3.1-flash-lite`, free tier) used 8 and 3 model calls and report 13,632 and 4,262 total tokens. On the free tier a test run costs nothing; it counts against the per-model daily request cap. USD estimates appear when the endpoint reports the needed usage and both `LLM_INPUT_USD_PER_MILLION` and `LLM_OUTPUT_USD_PER_MILLION` are set.
 
 ## Limits
 

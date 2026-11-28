@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from http.client import HTTPException, IncompleteRead
 import json
 import os
 import time
@@ -134,7 +135,7 @@ class LiveModel:
             self.retries = 4
         self.retried = 0
         try:
-            self.timeout = max(5.0, float(os.environ.get('LLM_TIMEOUT_SECONDS') or 120))
+            self.timeout = max(0.05, float(os.environ.get('LLM_TIMEOUT_SECONDS') or 120))
         except ValueError:
             self.timeout = 120.0
 
@@ -153,12 +154,16 @@ class LiveModel:
             try:
                 with self.opener.open(request, timeout=self.timeout) as response:
                     raw = response.read(RESPONSE_LIMIT + 1)
+                    # A bounded HTTPResponse.read can return short at EOF.
+                    remaining = getattr(response, 'length', None)
+                    if len(raw) <= RESPONSE_LIMIT and remaining:
+                        raise IncompleteRead(raw, remaining)
                 break
             except HTTPError as error:
                 retry_after = error.headers.get('Retry-After') if error.headers else None
                 try:
                     detail = error.read(8192).decode('utf-8', 'replace')
-                except (OSError, ValueError):
+                except (HTTPException, OSError, ValueError):
                     detail = ''
                 error.close()
                 if error.code == 429 and 'PerDay' in detail:
@@ -168,7 +173,7 @@ class LiveModel:
                 if error.code not in (429, 500, 502, 503) or attempt == self.retries:
                     raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
                 previous_http_status = error.code
-            except (URLError, OSError, ValueError) as error:
+            except (HTTPException, URLError, OSError, ValueError) as error:
                 if not isinstance(error, (TimeoutError, URLError)) or attempt == self.retries:
                     raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
                 previous_http_status, retry_after = None, None

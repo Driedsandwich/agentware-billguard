@@ -118,5 +118,15 @@ class PolicyV2Test(unittest.TestCase):
         self.assertEqual(self.state()['holds'], [])
 
 
+    def test_windows_1252_text_is_read_with_a_finding(self):
+        path = self.root / 'samples' / 'legacy.txt'
+        path.write_bytes('Vendor ID: v-water\nNote: caf\u00e9 \u00a3 total\n'.encode('cp1252'))
+        document = ingest(path, self.root)
+        self.assertIn('\u00a3', document.text)
+        self.assertTrue(any(issue.startswith('Text is not valid UTF-8') for issue in document.issues))
+        self.assertTrue(policy.reviewable(document.issues))
+        self.assertFalse(policy.acknowledgeable(document.issues))
+
+
 if __name__ == '__main__':
     unittest.main()

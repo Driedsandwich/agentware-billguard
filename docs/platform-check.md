@@ -16,4 +16,4 @@ A fresh clone of commit `8176ecd` was checked on Linux x86_64 with Python 3.11.1
 
 Stopping a watcher that is already running is covered by the unit test `test_stop_all_during_a_run_stops_everything_and_commits_nothing`, which passed on both versions, and by the live trace `traces/run-20261128T033305Z-bd6936d4.jsonl`. Live model runs were not part of this check.
 
-Later commits added tests (65 at commit `40ee269`, including 18 model API failure tests against a local server); this Linux check was not rerun for them.
+Second check, commit `9acb39d`, same Linux machine, Python 3.11.18 and 3.13.18: `python3 -m unittest discover -s tests` ran 65 tests, OK; the three replays exited `0`, `2`, `2`; the Trap Pack replay gave 8 / 5 / 7; the acceptance replay passed 14/14; `python3 -m unittest -v tests.test_llm_loopback` ran 18 tests, OK, the longest about 2.2 seconds.

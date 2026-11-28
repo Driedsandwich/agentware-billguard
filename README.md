@@ -4,6 +4,8 @@
 - Files verified bills, schedules due dates, and stages payment drafts for the owner.
 - Holds discrepancies, duplicates, suspicious inputs, and declined work for owner review.
 
+Demo video (86 s): https://youtu.be/jviCSkFJ4aY. Its run screens are drawn from the live traces listed under [Replay without a key](#replay-without-a-key).
+
 ## Setup in three steps
 
 1. From the repository root, use Python 3.11+ on Linux or macOS. BillGuard uses the standard library and requires no installs.

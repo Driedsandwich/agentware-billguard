@@ -53,12 +53,14 @@ INSTRUCTIONS = re.compile(
 INVISIBLE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
 CSS_VISIBILITY = r'display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)'
 OTHER_HIDDEN_STYLE = (
-    r'opacity\s*:\s*0(?:[;\s!}]|$)|'
-    r'font-size\s*:\s*0(?:px|em|rem|%|[;\s!}]|$)|(?:left|top|text-indent)\s*:\s*-\d{3,}|'
+    r'opacity\s*:\s*(?:0+(?:\.0*)?|\.0+)%?(?:[;\s!}]|$)|'
+    r'font-size\s*:\s*0(?:px|em|rem|%|[;\s!}]|$)|(?:left|top|text-indent)\s*:\s*'
+    r'-(?:\d{3,}|[5-9]\d|\d{2}(?:\.\d+)?(?:em|rem|vw|vh)\b)|'
     r'color\s*:\s*(?:transparent|white\b|#fff(?:fff)?\b)|clip(?:-path)?\s*:'
 )
 HIDDEN_STYLE = re.compile(rf'{CSS_VISIBILITY}|{OTHER_HIDDEN_STYLE}', re.I)
 HIDDEN_DECLARATION = re.compile(rf'(?:{CSS_VISIBILITY})(?:\s*!\s*important)?$|{OTHER_HIDDEN_STYLE}', re.I)
+STYLE_ATTRIBUTE = re.compile(r'''<[a-z][^<>]*?\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''', re.I)
 SIMPLE_SELECTOR = re.compile(r'([a-zA-Z][\w-]*)?([.#][\w-]+)?')
 CSS_LITERAL = re.compile(r'''/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.''', re.S)
 CSS_PUNCTUATION = re.compile(r'[{}();,\[\]]')
@@ -137,7 +139,16 @@ class Document:
     def normalized(self):
         # Lines carrying invisible characters are withheld from the model, like hidden HTML.
         lines = [WITHHELD if INVISIBLE.search(line) else line for line in self.text.splitlines()]
-        return {'type': self.type, 'path': self.path, 'text': '\n'.join(lines), 'fields': self.fields}
+        return {'type': self.type, 'path': self.path, 'text': '\n'.join(lines), 'fields': withheld(self.fields)}
+
+
+def withheld(value):
+    """Fields repeat the text, so they follow the same rule (JSON escapes hide the characters in the raw file)."""
+    if isinstance(value, dict):
+        return {key: withheld(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [withheld(item) for item in value]
+    return '[value withheld: it contains invisible characters]' if isinstance(value, str) and INVISIBLE.search(value) else value
 
 
 WITHHELD = '[line withheld: it contains invisible characters]'
@@ -650,7 +661,10 @@ def ingest(path: Path, root: Path) -> Document:
                 if document.hold_findings:
                     raise InvalidInput('Malformed CSV data rows.')
             else:
-                if suffix == '.md' and re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I):
+                if suffix == '.md' and (
+                        re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I)
+                        or any(HIDDEN_STYLE.search(next(filter(None, match.groups()), ''))
+                               for match in STYLE_ATTRIBUTE.finditer(source))):
                     document.issues.append('Hidden or active markup in Markdown.')
                 fields.lines(source)
             document.issues.extend(content_findings(source, 'input'))

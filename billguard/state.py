@@ -28,6 +28,19 @@ class Stopped(Exception):
         self.requested_at = requested_at
 
 
+def sync(handle):
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def sync_folder(folder):
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 class Store:
     def __init__(self, root: Path, replay_id=None):
         self.seed = root / 'sandbox' / 'seed' / 'state.json'
@@ -144,10 +157,13 @@ class Store:
                     os.link(name, archive / name.name)
             if not context.held and 'documents' in values:
                 filed = stage / values['documents']['file']
-                filed.write_bytes(context.document.raw)
+                with filed.open('wb') as handle:
+                    handle.write(context.document.raw)
+                    sync(handle)
             with (stage / 'state.json').open('w', encoding='utf-8') as handle:
                 json.dump(state, handle, ensure_ascii=True, indent=2)
                 handle.write('\n')
+                sync(handle)
             outbox = stage / 'outbox.jsonl'
             if revision is not None:
                 shutil.copyfile(self.snapshots / revision / outbox.name, outbox)
@@ -158,6 +174,9 @@ class Store:
                     if not any((row['subject_id'], row['status']) == (notification['subject_id'], notification['status'])
                                for row in map(json.loads, handle)):
                         handle.write(json.dumps(notification, ensure_ascii=True) + '\n')
+                sync(handle)
+            for folder in (archive, stage):
+                sync_folder(folder)
             with self.lock():
                 stop_check()
                 if self.revision() != revision:
@@ -169,6 +188,7 @@ class Store:
                 pointer.symlink_to(stage.name, target_is_directory=True)
                 stop_check()
                 os.replace(pointer, self.current)
+                sync_folder(self.snapshots)
                 published = True
         finally:
             pointer.unlink(missing_ok=True)

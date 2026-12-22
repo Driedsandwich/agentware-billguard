@@ -59,7 +59,9 @@ class IngestTest(unittest.TestCase):
         for tag in ('<span style="display:none">x</span>', "<b style='opacity:0.0'>x</b>",
                     '<i style=font-size:0>x</i>', '<style>.h{display:none}</style><div class="h">x</div>',
                     '<div title="a>b" style="display:none">x</div>', '<div class="x"style="display:none">x</div>',
-                    '<div style="display&#58;none">x</div>'):
+                    '<div style="display&#58;none">x</div>',
+                    'Use `<title>` here\n<div style="display:none">x</div>', 'a </ b <span style="display:none">x</span>',
+                    'a <! b <span style="display:none">x</span>', '<b title="x <span style="display:none">x</span>'):
             with self.subTest(tag=tag):
                 document = self.read('bill.md', f'{base}\n{tag}\n')
                 self.assertIn('Hidden or active markup in Markdown.', document.issues)

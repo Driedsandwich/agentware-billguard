@@ -60,6 +60,7 @@ OTHER_HIDDEN_STYLE = (
 )
 HIDDEN_STYLE = re.compile(rf'{CSS_VISIBILITY}|{OTHER_HIDDEN_STYLE}', re.I)
 HIDDEN_DECLARATION = re.compile(rf'(?:{CSS_VISIBILITY})(?:\s*!\s*important)?$|{OTHER_HIDDEN_STYLE}', re.I)
+STYLE_ATTRIBUTE = re.compile(r'''<[a-z][^<>]*?\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''', re.I)
 SIMPLE_SELECTOR = re.compile(r'([a-zA-Z][\w-]*)?([.#][\w-]+)?')
 CSS_LITERAL = re.compile(r'''/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.''', re.S)
 CSS_PUNCTUATION = re.compile(r'[{}();,\[\]]')
@@ -142,7 +143,11 @@ class Document:
 
 
 class MarkdownStyles(HTMLParser):
-    """Finds inline styles that hide text, and style blocks, in the HTML that Markdown allows."""
+    """Finds inline styles that hide text, and style blocks, in the HTML that Markdown allows.
+
+    STYLE_ATTRIBUTE runs as well: a stray "<!" or "`<title>`" is plain text in Markdown, but it makes
+    this parser skip the tags after it.
+    """
     def __init__(self, source):
         super().__init__(convert_charrefs=True)
         self.hides = False
@@ -675,7 +680,9 @@ def ingest(path: Path, root: Path) -> Document:
             else:
                 if suffix == '.md' and (
                         re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I)
-                        or MarkdownStyles(source).hides):
+                        or MarkdownStyles(source).hides
+                        or any(HIDDEN_STYLE.search(next(filter(None, match.groups()), ''))
+                               for match in STYLE_ATTRIBUTE.finditer(source))):
                     document.issues.append('Hidden or active markup in Markdown.')
                 fields.lines(source)
             document.issues.extend(content_findings(source, 'input'))

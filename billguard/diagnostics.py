@@ -11,7 +11,8 @@ import re
 
 DELIMITERS = (',', ';', '\t', '|')
 DECIMAL = re.compile(r'[+-]?[0-9]{1,18}(?:\.[0-9]{1,6})?')
-JSON_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]')
+# The prefix can end inside a string, so an unclosed string is one token too.
+JSON_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[\[\]{}]', re.S)
 TEMPERATURE_UNITS = {
     'c': 'C', '°c': 'C', 'celsius': 'C', 'f': 'F', '°f': 'F', 'fahrenheit': 'F',
     'k': 'K', 'kelvin': 'K',
@@ -166,7 +167,10 @@ def csv_findings(source, label_key, malformed):
                 errors.append(f'expected {len(header)} columns, found {len(row)}')
         values = dict(zip(header, row))
         if transaction:
-            if values.get(id_key, '').casefold() == 'total':
+            # A row with a date and other text is a transaction whose id happens to be "Total".
+            described = values.get(date_key) and any(
+                value for key, value in values.items() if key not in (id_key, date_key, amount_key))
+            if values.get(id_key, '').casefold() == 'total' and not described:
                 total = decimal_value(values.get(amount_key, ''))
                 if total is None:
                     errors.append('stated total is not a decimal amount')

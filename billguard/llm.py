@@ -174,7 +174,8 @@ class LiveModel:
                     raise ModelError(f'Chat completions returned HTTP {error.code}.') from error
                 previous_http_status = error.code
             except (HTTPException, URLError, OSError, ValueError) as error:
-                if not isinstance(error, (TimeoutError, URLError)) or attempt == self.retries:
+                # A reset before the reply is a transport fault; a cut body (IncompleteRead) is not retried.
+                if not isinstance(error, (TimeoutError, URLError, ConnectionError)) or attempt == self.retries:
                     raise ModelError(f'Chat completions request failed ({type(error).__name__}).') from error
                 previous_http_status, retry_after = None, None
             self.retried += 1

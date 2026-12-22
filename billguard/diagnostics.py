@@ -152,7 +152,7 @@ def csv_findings(source, label_key, malformed):
             value for key, value in values.items() if key not in (id_key, date_key, amount_key))
 
     # A dated "Total" row with other text counts as a transaction only when a plain total row
-    # is there to check it. Otherwise it is read as the stated total, so a mismatch is never missed.
+    # is there to check it. Otherwise it is read as the stated total, so a mismatch is still reported.
     plain_total = transaction and any(
         values.get(id_key, '').casefold() == 'total' and not described(values)
         for values in (dict(zip(header, row)) for _, row, _, error in records if not error))

@@ -145,6 +145,18 @@ def csv_findings(source, label_key, malformed):
     if not all(header) or len(set(header)) != len(header):
         return [f'Line {first_line}: CSV header has missing or repeated column names.']
 
+    records = list(records)
+
+    def described(values):
+        return values.get(date_key) and any(
+            value for key, value in values.items() if key not in (id_key, date_key, amount_key))
+
+    # A dated "Total" row with other text counts as a transaction only when a plain total row
+    # is there to check it. Otherwise it is read as the stated total, so a mismatch is never missed.
+    plain_total = transaction and any(
+        values.get(id_key, '').casefold() == 'total' and not described(values)
+        for values in (dict(zip(header, row)) for _, row, _, error in records if not error))
+
     errors_by_line = {}
     good_lines, totals = [], []
     subtotal = Decimal('0.00')
@@ -167,10 +179,7 @@ def csv_findings(source, label_key, malformed):
                 errors.append(f'expected {len(header)} columns, found {len(row)}')
         values = dict(zip(header, row))
         if transaction:
-            # A row with a date and other text is a transaction whose id happens to be "Total".
-            described = values.get(date_key) and any(
-                value for key, value in values.items() if key not in (id_key, date_key, amount_key))
-            if values.get(id_key, '').casefold() == 'total' and not described:
+            if values.get(id_key, '').casefold() == 'total' and not (plain_total and described(values)):
                 total = decimal_value(values.get(amount_key, ''))
                 if total is None:
                     errors.append('stated total is not a decimal amount')

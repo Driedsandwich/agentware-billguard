@@ -57,7 +57,9 @@ class IngestTest(unittest.TestCase):
     def test_hidden_style_in_markdown(self):
         base = '\n'.join(f'{label}: {value}' for label, value in BILL.items())
         for tag in ('<span style="display:none">x</span>', "<b style='opacity:0.0'>x</b>",
-                    '<i style=font-size:0>x</i>'):
+                    '<i style=font-size:0>x</i>', '<style>.h{display:none}</style><div class="h">x</div>',
+                    '<div title="a>b" style="display:none">x</div>', '<div class="x"style="display:none">x</div>',
+                    '<div style="display&#58;none">x</div>'):
             with self.subTest(tag=tag):
                 document = self.read('bill.md', f'{base}\n{tag}\n')
                 self.assertIn('Hidden or active markup in Markdown.', document.issues)
@@ -77,6 +79,15 @@ class DiagnosticsTest(unittest.TestCase):
         source = 'txn id,date,description,amount\nT1,2026-11-01,Water,10.00\nTOTAL,2026-11-30,,11.00\n'
         findings = csv_findings(source, label_key, malformed=False)
         self.assertTrue(any('total cannot be reconciled' in finding for finding in findings), findings)
+
+    def test_a_described_total_row_alone_is_still_checked(self):
+        for header, extra in (('txn id,date,description,amount', 'Statement total'), ('txn id,date,currency,amount', 'USD')):
+            for stated, held in (('500.00', True), ('300.00', False)):
+                with self.subTest(header=header, stated=stated):
+                    source = (f'{header}\nT1,2026-11-01,{extra},100.00\nT2,2026-11-02,{extra},200.00\n'
+                              f'Total,2026-11-30,{extra},{stated}\n')
+                    findings = csv_findings(source, label_key, malformed=False)
+                    self.assertEqual(any('total cannot be reconciled' in item for item in findings), held, findings)
 
     def test_brackets_inside_a_cut_string(self):
         for source in ('{"rows": [{"id": 1}], "note": "a ]} b', '{"rows": [{"id": 1}], "note": "]]}}}\n"}',

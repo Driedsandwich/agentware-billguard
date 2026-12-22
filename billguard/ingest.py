@@ -60,7 +60,6 @@ OTHER_HIDDEN_STYLE = (
 )
 HIDDEN_STYLE = re.compile(rf'{CSS_VISIBILITY}|{OTHER_HIDDEN_STYLE}', re.I)
 HIDDEN_DECLARATION = re.compile(rf'(?:{CSS_VISIBILITY})(?:\s*!\s*important)?$|{OTHER_HIDDEN_STYLE}', re.I)
-STYLE_ATTRIBUTE = re.compile(r'''<[a-z][^<>]*?\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''', re.I)
 SIMPLE_SELECTOR = re.compile(r'([a-zA-Z][\w-]*)?([.#][\w-]+)?')
 CSS_LITERAL = re.compile(r'''/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.''', re.S)
 CSS_PUNCTUATION = re.compile(r'[{}();,\[\]]')
@@ -140,6 +139,19 @@ class Document:
         # Lines carrying invisible characters are withheld from the model, like hidden HTML.
         lines = [WITHHELD if INVISIBLE.search(line) else line for line in self.text.splitlines()]
         return {'type': self.type, 'path': self.path, 'text': '\n'.join(lines), 'fields': withheld(self.fields)}
+
+
+class MarkdownStyles(HTMLParser):
+    """Finds inline styles that hide text, and style blocks, in the HTML that Markdown allows."""
+    def __init__(self, source):
+        super().__init__(convert_charrefs=True)
+        self.hides = False
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'style' or any(name == 'style' and HIDDEN_STYLE.search(value or '') for name, value in attrs):
+            self.hides = True
 
 
 def withheld(value):
@@ -663,8 +675,7 @@ def ingest(path: Path, root: Path) -> Document:
             else:
                 if suffix == '.md' and (
                         re.search(r'<\s*(?:!--|script\b|iframe\b|template\b)|\b(?:hidden\s*[=>]|aria-hidden\s*=)', source, re.I)
-                        or any(HIDDEN_STYLE.search(next(filter(None, match.groups()), ''))
-                               for match in STYLE_ATTRIBUTE.finditer(source))):
+                        or MarkdownStyles(source).hides):
                     document.issues.append('Hidden or active markup in Markdown.')
                 fields.lines(source)
             document.issues.extend(content_findings(source, 'input'))

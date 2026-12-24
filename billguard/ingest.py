@@ -263,7 +263,8 @@ class Fields:
 
     def add_items(self, items):
         if isinstance(items, str):
-            items = re.split(r'\s*[;|]\s*', items)
+            # Trim after splitting: a pattern that starts with \s* rescans every long run of spaces.
+            items = [item.strip() for item in re.split(r'[;|]', items)]
         if isinstance(items, dict):
             items = list(items.values())
         if not isinstance(items, list) or not items:

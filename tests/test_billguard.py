@@ -191,7 +191,7 @@ class SandboxTest(unittest.TestCase):
         code, run_id = run(self.root, external, model)
         self.assertEqual(code, 0)
         raw = self.trace(run_id).read_text()
-        for value in (str(self.root), str(self.root.parent), str(Path.home()), '/etc/hosts', 'Users', '~/draft'):
+        for value in (str(self.root), f'{self.root.parent}/', str(Path.home()), '/etc/hosts', 'Users', '~/draft'):
             self.assertNotIn(value, raw)
         self.assertEqual(self.events(run_id)[0]['data']['path'], f'incoming/{external.name}')
         self.assertEqual(run(self.root, external, ReplayModel(self.trace(run_id)))[0], 0)

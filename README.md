@@ -2,7 +2,7 @@
 
 - Reconciles household bills against a local vendor registry, bill history, and ledger.
 - Files verified bills, schedules due dates, and stages payment drafts for the owner.
-- Holds discrepancies, duplicates, suspicious inputs, and out-of-scope requests for owner review. When the bill history has an entry from the same vendor, in the same currency, for the same calendar month, the reconciliation check reports the difference from it; a higher total alone does not fail that check. It never pays.
+- Holds discrepancies, duplicates, suspicious inputs, and out-of-scope requests for owner review. When a bill passes the reconciliation check and the history has an entry from the same vendor, in the same currency, for the same month of the year, the check reports the difference from the latest such entry; a higher total alone does not fail that check. It never pays.
 
 Track: Life Admin · Team: solo · License: MIT · Runtime: Python 3.11+, standard library only · Default model: `gemini-3.1-flash-lite` on Gemini's OpenAI-compatible endpoint (free tier)
 

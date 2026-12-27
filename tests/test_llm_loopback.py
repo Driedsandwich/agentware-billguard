@@ -56,7 +56,7 @@ class Response:
     headers: dict | None = None
 
 
-def completion(*tools, content=None):
+def completion(*tools, content=None, finish_reason=None):
     message = {'role': 'assistant', 'content': content}
     if tools:
         calls = []
@@ -65,7 +65,10 @@ def completion(*tools, content=None):
             calls.append({'id': f'{name}-call', 'type': 'function',
                           'function': {'name': name, 'arguments': arguments}})
         message['tool_calls'] = calls
-    return Response(json.dumps({'choices': [{'message': message}]}).encode())
+    choice = {'message': message}
+    if finish_reason is not None:
+        choice['finish_reason'] = finish_reason
+    return Response(json.dumps({'choices': [choice]}).encode())
 
 
 FINAL = completion(content='Done.')
@@ -270,6 +273,14 @@ class LoopbackModelTest(unittest.TestCase):
 
     def test_f_missing_choices(self):
         self.check_case([Response(b'{"model":"loopback-model"}')], error=INVALID_RESPONSE)
+
+    def test_f_truncated_completion_discards_staged_bill(self):
+        partial = completion(content='The bill was', finish_reason='length')
+        self.check_case([partial], error='Model did not finish the reply (length).')
+
+    def test_f_filtered_completion_discards_staged_bill(self):
+        filtered = completion(finish_reason='content_filter')
+        self.check_case([filtered], error='Model did not finish the reply (content_filter).')
 
     def test_g_recovers_from_bad_tool_arguments(self):
         bad_call = completion(('acknowledge_notice', '{'))

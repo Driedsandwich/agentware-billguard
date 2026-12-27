@@ -13,7 +13,7 @@ Demo video (85 s): https://youtu.be/UymDSHSuXAg. It shows the agent's own `--wat
 | Criterion | Where it is shown |
 |---|---|
 | Autonomy | `python3 -m billguard watch` processes every new file in `inbox/` with no human step; a routine bill goes from lookup to reconcile, record, file, schedule and an `awaiting_owner` payment draft (replay `20261128T024211Z-42e7f933`, 8 model calls). |
-| Usefulness | One household job, done end to end: checking bills against the registered vendor, last year's bills and the ledger, and holding a changed bank account, a duplicate or an arithmetic mismatch with the cause named. |
+| Usefulness | One household job, done end to end: checking bills against the registered vendor, the bill history and the ledger, and holding a changed bank account, a duplicate or an arithmetic mismatch with the cause named. |
 | Reliability | The Trap Pack table below, the model API failure table, the acceptance scenarios (14/14 live on 2026-11-28, 13/14 on the final code), 76 offline unit tests (`python3 -m unittest discover -s tests`). |
 | Engineering | Standard library only; typed tool allowlist checked in code ([SAFETY.md](SAFETY.md), [AGENT.md](AGENT.md)); keyless replay; a Linux check in [docs/platform-check.md](docs/platform-check.md). |
 | Demo | The 85-second video above; its sources are in [docs/demo/](docs/demo/README.md). |

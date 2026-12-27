@@ -12,8 +12,8 @@ class Blocked(ValueError):
 
 TOOL_SPEC = {
     'lookup_vendor': ('Look up the registered vendor for this document.', {}),
-    'lookup_history': ('Read this vendor’s bills from last year.', {}),
-    'reconcile': ('Check the input against the registered vendor, last year’s history, the ledger, and its arithmetic.', {}),
+    'lookup_history': ('Read this vendor’s bill history.', {}),
+    'reconcile': ('Check the input against the registered vendor, its bill history, the ledger, and its arithmetic.', {}),
     'record_entry': ('Stage one validated bill in the local ledger.', {}),
     'file_document': ('Stage the original document in the local document archive.', {}),
     'schedule_due': ('Stage a local reminder for the validated due date.', {}),

@@ -190,6 +190,9 @@ class LiveModel:
             result = json.loads(raw)
             choice = result['choices'][0]
             message = message_from(choice['message'])
+            finish_reason = choice.get('finish_reason')
+            if finish_reason in ('length', 'content_filter'):
+                raise ModelError(f'Model did not finish the reply ({finish_reason}).')
             model = result.get('model') or self.name
             if not isinstance(model, str):
                 raise ModelError('Invalid model name in response.')

@@ -9,7 +9,7 @@ import json
 import time
 
 from .controller import run
-from .ingest import FILE_TYPES
+from .ingest import FILE_TYPES, MAX_BYTES, display_path
 from .state import Store
 
 STATUS = {0: 'done', 1: 'error', 2: 'held for the owner', 3: 'stopped'}
@@ -39,9 +39,20 @@ def pending(root, folder, seen):
     for path in sorted(folder.iterdir()):
         if not path.is_file() or path.name.startswith('.') or path.suffix.lower() not in FILE_TYPES:
             continue
-        digest = sha256(path.read_bytes()).hexdigest()
+        try:
+            resolved = path.resolve(strict=True)
+            source = display_path(path, root, resolved=resolved)
+            with resolved.open('rb') as handle:
+                raw = handle.read(MAX_BYTES + 1)
+                fingerprint = sha256(raw)
+                if len(raw) > MAX_BYTES:
+                    for chunk in iter(lambda: handle.read(MAX_BYTES), b''):
+                        fingerprint.update(chunk)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        digest = fingerprint.hexdigest()
         if digest not in seen:
-            yield path, digest
+            yield path, digest, raw, source
 
 
 def watch_inbox(root, folder, *, once=False, interval=5.0, watch=True, interrupted=None,
@@ -62,11 +73,12 @@ def watch_inbox(root, folder, *, once=False, interval=5.0, watch=True, interrupt
         return (interrupted is not None and interrupted.is_set()) or store.stop_all_since(started)
 
     while True:
-        for path, digest in pending(root, folder, seen):
+        for path, digest, raw, source in pending(root, folder, seen):
             if stopped():
                 break
             model = model_factory() if model_factory else None
-            code, run_id = run(root, path, model, watch=watch, interrupted=interrupted)
+            code, run_id = run(root, path, model, watch=watch, interrupted=interrupted,
+                               input_bytes=raw, input_source=source)
             label = STATUS.get(code, f'exit {code}')
             counts[label] = counts.get(label, 0) + 1
             out(f'{path.name}: {label} (run {run_id})')

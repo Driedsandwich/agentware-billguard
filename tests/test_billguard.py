@@ -18,7 +18,7 @@ from billguard.__main__ import main
 from billguard.controller import run
 from billguard.llm import LiveModel, NetworkBlocked, NoRedirects, ReplayModel, Reply, endpoint
 from billguard.monitor import line as monitor_line
-from billguard.state import Store
+from billguard.state import Store, sync_folder
 from billguard.tools import RunTools
 from billguard.trace import Trace
 
@@ -91,6 +91,30 @@ class SandboxTest(unittest.TestCase):
         for collection in ('calendar', 'approvals', 'documents', 'holds'):
             self.assertEqual(len(state[collection]), 1)
         self.assertEqual((self.runtime / state['documents'][0]['file']).read_bytes(), self.water.read_bytes())
+
+    def test_failed_snapshot_sync_preserves_previous_bills_and_allows_retry(self):
+        self.assertEqual(run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
+        previous = self.state()
+        next_bill = self.water.with_name('next-water-bill.txt')
+        next_bill.write_text(self.water.read_text().replace('BW-2026-11', 'BW-2026-12'), encoding='utf-8')
+        failed = False
+
+        def sync_with_one_failure(folder):
+            nonlocal failed
+            if folder == self.runtime and not failed:
+                failed = True
+                raise OSError('Snapshot directory sync failed')
+            sync_folder(folder)
+
+        with patch('billguard.state.sync_folder', side_effect=sync_with_one_failure):
+            code, _ = run(self.root, next_bill, ScriptedModel(READS, WRITES, 'Done.'))
+        self.assertEqual(code, 1)
+        self.assertTrue((self.runtime / 'state.json').is_file(), 'The previous ledger must still be readable')
+        self.assertEqual(self.state(), previous)
+        archived = self.runtime / previous['documents'][0]['file']
+        self.assertEqual(archived.read_bytes(), self.water.read_bytes())
+        self.assertEqual(run(self.root, next_bill, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
+        self.assertEqual(len(self.state()['approvals']), 2)
 
     def test_kill_switch_cancels_pending_call_and_publishes_nothing(self):
         model = ScriptedModel(READS, ['record_entry', 'file_document', 'schedule_due', 'draft_payment'], 'Done.')
@@ -206,6 +230,21 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(self.state()['ledger'], self.seed_ledger)
         self.assertTrue(any(event['kind'] == 'guard_block' for event in self.events(run_id)))
 
+    def test_negative_adjustment_is_included_in_the_bill_total(self):
+        template = (self.water.read_text(encoding='utf-8')
+                    .replace('Line items: 32.50; 22.00\nSubtotal: 54.50',
+                             'Water service: 32.50\nWastewater service: 22.00\nRate adjustment: -5.00')
+                    .replace('Total: 58.30', 'Total: {total}'))
+        self.water.write_text(template.format(total='58.30'), encoding='utf-8')
+        code, _ = run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))
+        self.assertEqual((code, self.state()['approvals']), (2, []))
+        self.assertIn('do not add up', self.state()['holds'][0]['reason'])
+
+        self.water.write_text(template.format(total='53.30'), encoding='utf-8')
+        code, _ = run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state()['approvals'][0]['total'], '53.30')
+
     def test_model_hold_rolls_back_staged_work_and_uses_local_outbox(self):
         model = ScriptedModel(READS, WRITES + [('notify_owner', {'message': 'Please review the notice.'}),
                               ('place_hold', {'reason': 'Owner review requested.', 'evidence': 'A notice accompanies the bill.'})],
@@ -312,6 +351,42 @@ class SandboxTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.water.write_text(value)
                 self.assertIn(reason, policy.reconcile(ingest.ingest(self.water, self.root), state)['reason'])
+
+    def test_json_money_keeps_cents_that_do_not_round_trip_as_floats(self):
+        path = self.root / 'samples' / 'precise-bill.json'
+        template = (
+            '{"vendor_id":"v-water","bill_number":"BW-PRECISE","period":"2026-11",'
+            '"due_date":"2026-12-14","bank_account":"TEST-WATER-1101","currency":"USD",'
+            '"line_items":[{"amount":900719925474099.21}],"total":%s}'
+        )
+        path.write_text(template % '900719925474099.22', encoding='utf-8')
+        code, _ = run(self.root, path, ScriptedModel(READS, WRITES, 'Done.'))
+        self.assertEqual((code, self.state()['approvals']), (2, []))
+        self.assertIn('do not add up', self.state()['holds'][0]['reason'])
+
+        path.write_text(template % '90071992547409.921e1', encoding='utf-8')
+        code, _ = run(self.root, path, ScriptedModel(READS, WRITES, 'Done.'))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state()['approvals'][0]['total'], '900719925474099.21')
+
+    def test_precise_json_money_preserves_line_item_shape_and_ledger_identity(self):
+        path = self.root / 'samples' / 'precise-bill.json'
+        template = (
+            '{"vendor_id":"v-water","bill_number":%s,"period":"2026-11",'
+            '"due_date":"2026-12-14","bank_account":"TEST-WATER-1101","currency":"USD",'
+            '"line_items":%s,"total":%s}'
+        )
+        path.write_text(template % ('"shape"', '234567890123456.04', '234567890123456.04'), encoding='utf-8')
+        document = ingest.ingest(path, self.root)
+        self.assertIn('Invalid line items.', document.issues)
+
+        # A ledger made by the previous JSON parser can contain this rounded bill number.
+        path.write_text(template % ('"234567890123456.03"', '[1]', '1'), encoding='utf-8')
+        self.assertEqual(run(self.root, path, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
+        path.write_text(template % ('234567890123456.04', '[1]', '1'), encoding='utf-8')
+        self.assertEqual(run(self.root, path, ScriptedModel(READS, WRITES, 'Done.'))[0], 2)
+        self.assertIn('Duplicate', self.state()['holds'][0]['reason'])
+        self.assertEqual(len(self.state()['approvals']), 1)
 
     def test_urllib_live_transport_contract_without_network(self):
         credential = token_hex(16)

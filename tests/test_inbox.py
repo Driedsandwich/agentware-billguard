@@ -50,6 +50,55 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.state()['approvals']), 1)
 
+    def test_replaced_inbox_file_processes_each_version_once(self):
+        path = self.root / 'inbox' / 'water-bill.txt'
+        first = path.read_bytes()
+        second = first.replace(b'BW-2026-11', b'BW-2026-12')
+        replacement = path.with_name('.replacement')
+        replacement.write_bytes(second)
+
+        def routine_model():
+            return ScriptedModel(READS, WRITES, 'Done.')
+
+        def replace_before_run():
+            replacement.replace(path)
+            return routine_model()
+
+        options = {'once': True, 'watch': False, 'out': self.lines.append}
+        self.assertEqual(watch_inbox(self.root, Path('inbox'), model_factory=replace_before_run, **options), 0)
+        self.assertEqual(watch_inbox(self.root, Path('inbox'), model_factory=routine_model, **options), 0)
+        path.write_bytes(first)
+        self.assertEqual(watch_inbox(self.root, Path('inbox'), model_factory=routine_model, **options), 0)
+        self.assertIn('nothing new', self.lines[-1])
+
+        state = self.state()
+        self.assertEqual([draft['bill_number'] for draft in state['approvals']], ['BW-2026-11', 'BW-2026-12'])
+        self.assertEqual(state['holds'], [])
+        runtime = self.root / 'sandbox' / 'runtime'
+        self.assertEqual([(runtime / row['file']).read_bytes() for row in state['documents']], [first, second])
+
+    def test_inbox_keeps_the_source_path_when_replaced_by_a_symlink(self):
+        path = self.root / 'inbox' / 'water-bill.txt'
+        first = path.read_bytes()
+        target = self.root / 'samples' / 'replacement.txt'
+        target.parent.mkdir()
+        target.write_bytes(first.replace(b'BW-2026-11', b'BW-2026-12'))
+        replacement = path.with_name('.replacement')
+        replacement.symlink_to(target)
+
+        def replace_before_run():
+            replacement.replace(path)
+            return ScriptedModel(READS, WRITES, 'Done.')
+
+        self.assertEqual(watch_inbox(self.root, Path('inbox'), once=True, watch=False,
+                                     model_factory=replace_before_run, out=self.lines.append), 0)
+        trace = next((self.root / 'traces').glob('run-*.jsonl'))
+        self.assertEqual(json.loads(trace.read_text(encoding='utf-8').splitlines()[0])['data']['path'],
+                         'inbox/water-bill.txt')
+        document, = self.state()['documents']
+        self.assertEqual(document['source'], 'inbox/water-bill.txt')
+        self.assertEqual((self.root / 'sandbox' / 'runtime' / document['file']).read_bytes(), first)
+
     def test_stop_all_during_a_run_stops_everything_and_commits_nothing(self):
         root = self.root
 

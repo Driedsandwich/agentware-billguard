@@ -140,7 +140,8 @@ class Usage:
         )}
 
 
-def run(root, path, model=None, *, watch=False, interrupted=None, announce=False, trace=None):
+def run(root, path, model=None, *, watch=False, interrupted=None, announce=False, trace=None,
+        input_bytes: bytes | None = None, input_source: str | None = None):
     if trace is None:
         trace = Trace(root, watch)
     replay = isinstance(model, ReplayModel)
@@ -185,7 +186,8 @@ def run(root, path, model=None, *, watch=False, interrupted=None, announce=False
         if announce and not watch:
             print(f'Run {trace.run_id}', flush=True)
         store = Store(root, replay_id=trace.run_id if replay else None)
-        document = ingest(path, root)
+        document = (ingest(path, root) if input_bytes is None
+                    else ingest(path, root, raw=input_bytes, source=input_source))
         digest = sha256(document.raw).hexdigest()
         replay_ledger = model.input.get('starting_ledger', []) if replay else None
         name = getattr(model, 'name', None)

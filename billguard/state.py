@@ -188,8 +188,22 @@ class Store:
                 pointer.symlink_to(stage.name, target_is_directory=True)
                 stop_check()
                 os.replace(pointer, self.current)
-                sync_folder(self.snapshots)
                 published = True
+                try:
+                    sync_folder(self.snapshots)
+                except OSError as error:
+                    try:
+                        if revision is None:
+                            self.current.unlink()
+                        else:
+                            pointer.symlink_to(revision, target_is_directory=True)
+                            os.replace(pointer, self.current)
+                        sync_folder(self.snapshots)
+                    except OSError as rollback_error:
+                        # Keep both snapshots if the durable target of current is uncertain.
+                        raise StateError('Could not sync the sandbox snapshot or its rollback.') from rollback_error
+                    published = False
+                    raise StateError('Could not sync the sandbox snapshot. Previous state restored.') from error
         finally:
             pointer.unlink(missing_ok=True)
             if not published:

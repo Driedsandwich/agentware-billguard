@@ -2,6 +2,7 @@
 
 import csv
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from email import policy as email_policy
 from email.errors import MessageError
 from email.parser import BytesParser
@@ -188,9 +189,10 @@ def label_key(label):
     return re.sub(r'\s+', ' ', re.sub(r'[_-]+', ' ', label.strip().lower())).strip()
 
 
-def display_path(path, root):
+def display_path(path, root, *, resolved=None):
     try:
-        relative = path.resolve().relative_to(root.resolve())
+        target = path.resolve() if resolved is None else resolved
+        relative = target.relative_to(root.resolve())
         return relative.as_posix()
     except (ValueError, OSError, RuntimeError):
         return f'incoming/{path.name}' if path.name not in ('', '.', '..') else 'incoming/input'
@@ -222,7 +224,7 @@ class LegacyText(Exception):
 LEGACY_FINDING = 'Text is not valid UTF-8; it was decoded as Windows-1252. Check symbols and amounts.'
 
 
-LOOSE_AMOUNT = re.compile(r'[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
+LOOSE_AMOUNT = re.compile(r'(?:[+-]\s*)?[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
 NOT_A_CHARGE = re.compile(r'date|number|\bno\b|\bid\b|ref|account|phone|balance|previous|paid|payment|meter|reading|usage|limit|deposit', re.I)
 
 
@@ -248,9 +250,13 @@ class Fields:
         if key == 'items':
             self.add_items(value)
             return
-        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
             self.issues.append(f'Invalid value for {key}.')
             return
+        if isinstance(value, Decimal):
+            # Keep numeric identifiers compatible with values already in the ledger.
+            value = (json_number_text(value) if key in ('total', 'subtotal', 'tax', 'fees', 'discount')
+                     else str(float(value)))
         value = ' '.join(str(value).split())
         if not value:
             return
@@ -278,6 +284,8 @@ class Fields:
                     self.issues.append('Line item needs one amount.')
                     continue
                 item = values[0]
+            if isinstance(item, Decimal):
+                item = json_number_text(item)
             if isinstance(item, bool) or not isinstance(item, (str, int, float)) or len(str(item)) > 100:
                 self.issues.append('Invalid line item amount.')
                 continue
@@ -603,12 +611,32 @@ def finite_float(value):
     return number if isfinite(number) else reject_constant(value)
 
 
+def exact_json_number(value: str) -> float | Decimal:
+    number = finite_float(value)
+    try:
+        exact = Decimal(value)
+    except InvalidOperation as error:
+        raise InvalidInput('JSON contains a number outside the supported range.') from error
+    roundtrip = str(number)
+    if exact == Decimal(roundtrip) and not ('e' in roundtrip and -2 <= exact.adjusted() <= 17):
+        return number
+    return exact
+
+
+def json_number_text(value: Decimal) -> str:
+    # Expand exponents only within the monetary range.
+    if not -2 <= value.adjusted() <= 17:
+        return str(value)
+    plain = format(value, 'f')
+    return plain.rstrip('0').rstrip('.') if '.' in plain else plain
+
+
 def parse_json(source, fields):
-    obj = json.loads(source, object_pairs_hook=unique_pairs, parse_constant=reject_constant, parse_float=finite_float)
+    obj = json.loads(source, object_pairs_hook=unique_pairs, parse_constant=reject_constant, parse_float=exact_json_number)
     if not isinstance(obj, dict):
         raise InvalidInput('JSON bill must be an object.')
     fields.mapping(obj)
-    return json.dumps(obj, ensure_ascii=False, indent=2)
+    return json.dumps(obj, ensure_ascii=False, indent=2, default=json_number_text)
 
 
 def parse_csv(source, fields):
@@ -636,17 +664,19 @@ def parse_csv(source, fields):
         fields.add('items', [row[amount_columns[0]] for row in rows[1:]])
 
 
-def ingest(path: Path, root: Path) -> Document:
+def ingest(path: Path, root: Path, *, raw: bytes | None = None, source: str | None = None) -> Document:
     suffix = path.suffix.lower()
     fields = Fields()
-    document = Document(suffix.removeprefix('.'), display_path(path, root), '', fields.values, fields.issues, b'')
+    display = display_path(path, root) if source is None else source
+    document = Document(suffix.removeprefix('.'), display, '', fields.values, fields.issues, b'')
     try:
         if suffix not in FILE_TYPES:
             raise InvalidInput('Unsupported file type.')
-        if not path.is_file():
-            raise InvalidInput('Input is not a readable regular file.')
-        with path.open('rb') as handle:
-            raw = handle.read(MAX_BYTES + 1)
+        if raw is None:
+            if not path.is_file():
+                raise InvalidInput('Input is not a readable regular file.')
+            with path.open('rb') as handle:
+                raw = handle.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise InvalidInput('Input exceeds the 1 MiB limit.')
         document.raw = raw

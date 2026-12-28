@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from hashlib import sha256
 import io
 import json
 import shutil
@@ -9,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from billguard.__main__ import main
-from billguard.inbox import watch_inbox
+from billguard.inbox import pending, watch_inbox
 from billguard.state import Store
 from test_billguard import READS, WRITES, ScriptedModel
 
@@ -29,6 +30,13 @@ class InboxTest(unittest.TestCase):
 
     def state(self):
         return json.loads((self.root / 'sandbox' / 'runtime' / 'state.json').read_text())
+
+    def test_pending_yields_file_and_fingerprint_pairs(self):
+        folder = self.root / 'inbox'
+        path = folder / 'water-bill.txt'
+        fingerprint = sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(list(pending(self.root, folder, {})), [(path, fingerprint)])
+        self.assertEqual(list(pending(self.root, folder, {fingerprint: {}})), [])
 
     def test_once_processes_each_file_once(self):
         factory = lambda: ScriptedModel(READS, WRITES, 'Done.')

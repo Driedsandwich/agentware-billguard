@@ -189,10 +189,12 @@ class LiveModel:
         try:
             result = json.loads(raw)
             choice = result['choices'][0]
-            message = message_from(choice['message'])
+            if not isinstance(choice, dict):
+                raise ModelError('Invalid chat completions response.')
             finish_reason = choice.get('finish_reason')
             if finish_reason in ('length', 'content_filter'):
                 raise ModelError(f'Model did not finish the reply ({finish_reason}).')
+            message = message_from(choice['message'])
             model = result.get('model') or self.name
             if not isinstance(model, str):
                 raise ModelError('Invalid model name in response.')

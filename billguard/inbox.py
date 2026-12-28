@@ -36,6 +36,12 @@ def save_seen(root, seen):
 
 
 def pending(root, folder, seen):
+    """Yield each unseen file's path and content fingerprint."""
+    for path, digest, _, _ in _pending_inputs(root, folder, seen):
+        yield path, digest
+
+
+def _pending_inputs(root, folder, seen):
     for path in sorted(folder.iterdir()):
         if not path.is_file() or path.name.startswith('.') or path.suffix.lower() not in FILE_TYPES:
             continue
@@ -73,7 +79,7 @@ def watch_inbox(root, folder, *, once=False, interval=5.0, watch=True, interrupt
         return (interrupted is not None and interrupted.is_set()) or store.stop_all_since(started)
 
     while True:
-        for path, digest, raw, source in pending(root, folder, seen):
+        for path, digest, raw, source in _pending_inputs(root, folder, seen):
             if stopped():
                 break
             model = model_factory() if model_factory else None

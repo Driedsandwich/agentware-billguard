@@ -282,6 +282,16 @@ class LoopbackModelTest(unittest.TestCase):
         filtered = completion(finish_reason='content_filter')
         self.check_case([filtered], error='Model did not finish the reply (content_filter).')
 
+    def test_f_truncated_completion_reports_length_before_parsing_partial_tool_call(self):
+        partial = Response(
+            b'{"choices":[{"finish_reason":"length","message":{"tool_calls":[{"id":"partial"}]}}]}'
+        )
+        self.check_case([partial], error='Model did not finish the reply (length).')
+
+    def test_f_filtered_completion_reports_reason_without_a_message(self):
+        filtered = Response(b'{"choices":[{"finish_reason":"content_filter"}]}')
+        self.check_case([filtered], error='Model did not finish the reply (content_filter).')
+
     def test_g_recovers_from_bad_tool_arguments(self):
         bad_call = completion(('acknowledge_notice', '{'))
         events, requests = self.check_case([bad_call, ACKNOWLEDGE])

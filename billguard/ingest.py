@@ -226,6 +226,10 @@ LEGACY_FINDING = 'Text is not valid UTF-8; it was decoded as Windows-1252. Check
 
 LOOSE_AMOUNT = re.compile(r'(?:[+-]\s*)?[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
 NOT_A_CHARGE = re.compile(r'date|number|\bno\b|\bid\b|ref|account|phone|balance|previous|paid|payment|meter|reading|usage|limit|deposit', re.I)
+BILL_COMPARISON = re.compile(
+    r'\b(?:change|difference)\s+from\s+(?:the\s+)?(?:last|prior)\s+(?:bill|month|period|quarter|statement|year)\b',
+    re.I,
+)
 
 
 class Fields:
@@ -241,9 +245,12 @@ class Fields:
                 and re.fullmatch(r'\d{4}-\d{2}-\d{2}', value.strip())):
             self.other_due.append(value.strip())
             return
-        if not key and isinstance(value, str) and LOOSE_AMOUNT.fullmatch(value.strip()) and not NOT_A_CHARGE.search(label):
-            # An unlabeled charge such as "Water service: 39.20". Used only when no items or subtotal are given.
-            self.loose.append(value.strip())
+        if not key and isinstance(value, str):
+            candidate = value.strip()
+            if (LOOSE_AMOUNT.fullmatch(candidate) and not NOT_A_CHARGE.search(label)
+                    and (candidate[0] not in '+-' or not BILL_COMPARISON.search(label))):
+                # Used only when no items or subtotal are given.
+                self.loose.append(candidate)
             return
         if not key or value is None or value == '':
             return
@@ -631,12 +638,45 @@ def json_number_text(value: Decimal) -> str:
     return plain.rstrip('0').rstrip('.') if '.' in plain else plain
 
 
+def normalized_json_chunks(value, indent=0):
+    """Format JSON with exact decimals emitted as numbers."""
+    if isinstance(value, Decimal):
+        yield str(value)
+        return
+    if isinstance(value, dict):
+        opening, closing = '{', '}'
+        entries = value.items()
+    elif isinstance(value, list):
+        opening, closing = '[', ']'
+        entries = ((None, item) for item in value)
+    else:
+        yield json.dumps(value, ensure_ascii=False)
+        return
+    yield opening
+    margin = ' ' * (indent + 2)
+    for index, (key, item) in enumerate(entries):
+        yield ',\n' if index else '\n'
+        yield margin
+        if key is not None:
+            yield json.dumps(key, ensure_ascii=False)
+            yield ': '
+        yield from normalized_json_chunks(item, indent + 2)
+    if value:
+        yield '\n'
+        yield ' ' * indent
+    yield closing
+
+
 def parse_json(source, fields):
     obj = json.loads(source, object_pairs_hook=unique_pairs, parse_constant=reject_constant, parse_float=exact_json_number)
     if not isinstance(obj, dict):
         raise InvalidInput('JSON bill must be an object.')
     fields.mapping(obj)
-    return json.dumps(obj, ensure_ascii=False, indent=2, default=json_number_text)
+    try:
+        return json.dumps(obj, ensure_ascii=False, indent=2)
+    except TypeError:
+        # A Decimal from exact_json_number needs to retain its JSON number type.
+        return ''.join(normalized_json_chunks(obj))
 
 
 def parse_csv(source, fields):

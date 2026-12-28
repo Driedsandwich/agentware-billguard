@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import csv
+from decimal import Decimal
 import io
 import json
 import os
@@ -245,6 +246,30 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.state()['approvals'][0]['total'], '53.30')
 
+    def test_signed_bill_comparisons_are_not_charge_lines(self):
+        template = (self.water.read_text(encoding='utf-8')
+                    .replace('Line items: 32.50; 22.00\nSubtotal: 54.50',
+                             'Water service: 32.50\nWastewater service: 22.00\n{comparison}')
+                    .replace('BW-2026-11', 'BW-COMPARISON-{number}')
+                    .replace('Total: 58.30', 'Total: {total}'))
+        comparisons = (
+            ('Change from last month: +5.00 USD', '63.30'),
+            ('Difference from last month: -5.00 USD', '53.30'),
+        )
+        for number, (comparison, incorrect_total) in enumerate(comparisons):
+            with self.subTest(comparison=comparison):
+                self.water.write_text(template.format(comparison=comparison, number=number, total=incorrect_total),
+                                      encoding='utf-8')
+                code, run_id = run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))
+                self.assertEqual(code, 2)
+                hold = next(event for event in self.events(run_id) if event['kind'] == 'hold')
+                self.assertIn('do not add up', hold['data']['reason'])
+
+                self.water.write_text(template.format(comparison=comparison, number=number, total='58.30'),
+                                      encoding='utf-8')
+                self.assertEqual(run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
+                self.assertEqual(self.state()['approvals'][-1]['total'], '58.30')
+
     def test_model_hold_rolls_back_staged_work_and_uses_local_outbox(self):
         model = ScriptedModel(READS, WRITES + [('notify_owner', {'message': 'Please review the notice.'}),
                               ('place_hold', {'reason': 'Owner review requested.', 'evidence': 'A notice accompanies the bill.'})],
@@ -368,6 +393,24 @@ class SandboxTest(unittest.TestCase):
         code, _ = run(self.root, path, ScriptedModel(READS, WRITES, 'Done.'))
         self.assertEqual(code, 0)
         self.assertEqual(self.state()['approvals'][0]['total'], '900719925474099.21')
+
+    def test_normalized_json_preserves_number_types_for_readers(self):
+        path = self.root / 'samples' / 'precise-bill.json'
+        path.write_text(
+            '{"vendor_id":"v-water","bill_number":"BW-METER","period":"2026-11",'
+            '"due_date":"2026-12-14","bank_account":"TEST-WATER-1101","currency":"USD",'
+            '"line_items":[{"amount":900719925474099.21}],"total":90071992547409.921e1,'
+            '"meter_reading":12.34567890123456789,"note":"計測値 12.34567890123456789"}',
+            encoding='utf-8',
+        )
+        document = ingest.ingest(path, self.root)
+        normalized = json.loads(document.normalized()['text'], parse_float=Decimal)
+        self.assertIsInstance(normalized['total'], Decimal)
+        self.assertIsInstance(normalized['line_items'][0]['amount'], Decimal)
+        self.assertIsInstance(normalized['meter_reading'], Decimal)
+        self.assertEqual(normalized['total'], Decimal(document.fields['total']))
+        self.assertEqual(normalized['line_items'][0]['amount'], Decimal(document.fields['items'][0]))
+        self.assertEqual(normalized['note'], '計測値 12.34567890123456789')
 
     def test_precise_json_money_preserves_line_item_shape_and_ledger_identity(self):
         path = self.root / 'samples' / 'precise-bill.json'

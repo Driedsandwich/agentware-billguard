@@ -179,6 +179,12 @@ def bill_key(entry):
     return tuple(entry[field].strip().casefold() for field in ('vendor_id', 'bill_number', 'period'))
 
 
+def duplicate_key(entry):
+    """Compare bill numbers the way people retype them: spaces and dashes do not make a new bill."""
+    vendor, number, period = bill_key(entry)
+    return vendor, re.sub(r'[\s\-\u2010-\u2015\u2212]+', '', number) or number, period
+
+
 def iso_date(value):
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
         raise ValueError('Expected YYYY-MM-DD.')
@@ -258,12 +264,13 @@ def reconcile(document, state):
             return failure('Sender or contact differs from the registered contact.')
     if 'bill_number' in fields and 'period' in fields:
         try:
-            early_key = (vendor['id'], fields['bill_number'], bill_period(fields['period']))
+            early_key = duplicate_key({'vendor_id': vendor['id'], 'bill_number': fields['bill_number'],
+                                       'period': bill_period(fields['period'])})
         except ValueError:
             early_key = None
         if early_key is not None:
             for entry in state['ledger']:
-                if bill_key(entry) == tuple(part.strip().casefold() for part in early_key):
+                if duplicate_key(entry) == early_key:
                     settled = f" It was settled on {entry['paid_on']}." if entry.get('paid_on') else ''
                     return failure('Duplicate of a bill already recorded in the ledger (same vendor, bill number, and period).' + settled)
     for key in ('bill_number', 'period', 'due_date', 'bank_account', 'total'):
@@ -279,7 +286,7 @@ def reconcile(document, state):
         return failure(str(error))
     bill = {'vendor_id': vendor['id'], 'bill_number': fields['bill_number'], 'period': period,
             'due_date': due_date, 'total': total, 'currency': currency}
-    if any(bill_key(entry) == bill_key(bill) for entry in state['ledger']):
+    if any(duplicate_key(entry) == duplicate_key(bill) for entry in state['ledger']):
         return failure('Duplicate vendor, bill number, and period.')
     history = [row for row in state['history'] if row['vendor_id'] == vendor['id']]
     comparison = None

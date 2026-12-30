@@ -227,9 +227,36 @@ LEGACY_FINDING = 'Text is not valid UTF-8; it was decoded as Windows-1252. Check
 LOOSE_AMOUNT = re.compile(r'(?:[+-]\s*)?[$€£¥]?\s*\d[\d,]*\.\d{2}(?:\s*[A-Za-z]{3})?')
 NOT_A_CHARGE = re.compile(r'date|number|\bno\b|\bid\b|ref|account|phone|balance|previous|paid|payment|meter|reading|usage|limit|deposit', re.I)
 BILL_COMPARISON = re.compile(
-    r'\b(?:change|difference)\s+from\s+(?:the\s+)?(?:last|prior)\s+(?:bill|month|period|quarter|statement|year)\b',
+    r'\b(change|difference)\s+from\s+(?:the\s+)?(?:last|prior)\s+(?:bill|month|period|quarter|statement|year)\b',
     re.I,
 )
+CHARGE_KIND = r'(?:fee|charge|surcharge|credit|adjustment)'
+CHARGE_REASON = re.compile(rf'\b{CHARGE_KIND}\s+(?:for|due\s+to)\b', re.I)
+CHARGE_END = re.compile(rf'\b{CHARGE_KIND}$', re.I)
+CHARGE_DESCRIPTION = re.compile(rf'(?!(?:includes?|including)\b)(?:[\w-]+\s+)*{CHARGE_KIND}', re.I)
+SIGNED_CHARGE_DESCRIPTION = re.compile(rf'(?:(?:one[- ]time|prorated)\s+)?{CHARGE_KIND}', re.I)
+
+
+def is_bill_comparison(label: str, *, signed: bool) -> bool:
+    match = BILL_COMPARISON.search(label)
+    if not match:
+        return False
+    before = label[:match.start()].strip()
+    if re.match(r'^(?:change|difference)\s+in\b', before, re.I):
+        return True
+    # A charge can name the change as its reason. Punctuation can instead
+    # separate a fee description from the comparison that follows it.
+    reason = CHARGE_REASON.search(before)
+    if reason and re.fullmatch(r'(?:\s+\w+(?:-\w+)*)*', before[reason.end():]):
+        return False
+    if match[1].lower() != 'change' or not before or CHARGE_END.search(before):
+        return True
+    after = label[match.end():]
+    # An arbitrary description after a signed difference may name the item
+    # being compared. Unsigned charge descriptions were already counted.
+    if signed:
+        return SIGNED_CHARGE_DESCRIPTION.fullmatch(after.strip(' ()')) is None
+    return CHARGE_DESCRIPTION.fullmatch(after.strip(' \t()-–—')) is None
 
 
 class Fields:
@@ -248,7 +275,7 @@ class Fields:
         if not key and isinstance(value, str):
             candidate = value.strip()
             if (LOOSE_AMOUNT.fullmatch(candidate) and not NOT_A_CHARGE.search(label)
-                    and (candidate[0] not in '+-' or not BILL_COMPARISON.search(label))):
+                    and not is_bill_comparison(label, signed=candidate[0] in '+-')):
                 # Used only when no items or subtotal are given.
                 self.loose.append(candidate)
             return

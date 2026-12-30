@@ -270,6 +270,68 @@ class SandboxTest(unittest.TestCase):
                 self.assertEqual(run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))[0], 0)
                 self.assertEqual(self.state()['approvals'][-1]['total'], '58.30')
 
+    def check_charge_lines(self, cases):
+        template = (self.water.read_text(encoding='utf-8')
+                    .replace('Line items: 32.50; 22.00\nSubtotal: 54.50',
+                             'Water service: 32.50\nWastewater service: 22.00\n{line}')
+                    .replace('BW-2026-11', 'BW-LINE-{number}')
+                    .replace('Total: 58.30', 'Total: {total}'))
+        for number, (line, correct, incorrect) in enumerate(cases):
+            with self.subTest(line=line):
+                for total, expected in ((incorrect, 2), (correct, 0)):
+                    self.water.write_text(template.format(line=line, number=number, total=total), encoding='utf-8')
+                    code, run_id = run(self.root, self.water, ScriptedModel(READS, WRITES, 'Done.'))
+                    self.assertEqual(code, expected)
+                    if code == 2:
+                        hold = next(row for row in self.events(run_id) if row['kind'] == 'hold')
+                        self.assertIn('do not add up', hold['data']['reason'])
+                self.assertEqual(self.state()['approvals'][-1]['total'], correct)
+
+    def test_unsigned_bill_comparisons_are_not_charge_lines(self):
+        self.check_charge_lines((
+            ('Change from last month: 5.00 USD', '58.30', '63.30'),
+            ('Difference from the prior statement: $5.00', '58.30', '63.30'),
+            ('Service fee change from last bill: 5.00', '58.30', '63.30'),
+            ('Difference from prior statement (one-time fee): +$2.45', '58.30', '60.75'),
+            ('Change from last month (credit): -2.45', '58.30', '55.85'),
+        ))
+
+    def test_charges_for_prior_plan_changes_still_count(self):
+        self.check_charge_lines((
+            ('Plan change from last month (one-time fee): +$5.00', '63.30', '58.30'),
+            ('Credit for plan change from prior period: -5.00 USD', '53.30', '58.30'),
+            ('Plan change from last month (one-time fee): 5.00', '63.30', '58.30'),
+            ('Service fee change from last bill: +5.00', '58.30', '63.30'),
+            ('Difference from last month (fee for service): +5.00', '58.30', '63.30'),
+            ('Plan change from last month fee: 5.00', '63.30', '58.30'),
+            ('Plan change from last month (prorated charge): 5.00', '63.30', '58.30'),
+            ('Surcharge for plan change from prior period: 5.00', '63.30', '58.30'),
+        ))
+
+    def test_unsigned_plan_change_fees_with_descriptive_suffixes_are_charges(self):
+        self.check_charge_lines((
+            ('Plan change from last month (installation fee): 5.00', '63.30', '58.30'),
+            ('Plan change from last month – setup charge: 5.00', '63.30', '58.30'),
+        ))
+
+    def test_unsigned_fee_due_to_prior_plan_change_is_a_charge(self):
+        self.check_charge_lines((
+            ('Activation fee due to the plan change from last month: 5.00', '63.30', '58.30'),
+        ))
+
+    def test_signed_comparison_can_follow_a_fee_description(self):
+        self.check_charge_lines((
+            ('Monthly fee for water service — change from last month: +5.00', '58.30', '63.30'),
+            ('Difference in the fee for service change from last month: -5.00', '58.30', '53.30'),
+        ))
+
+    def test_signed_comparison_can_describe_a_one_time_fee(self):
+        self.check_charge_lines((
+            ('Installation fee change from last bill (one-time fee): +5.00', '58.30', '63.30'),
+            ('Service fee change from last bill (includes late fee): +5.00', '58.30', '63.30'),
+            ('Water service rate change from last month (winter rate adjustment): +5.00', '58.30', '63.30'),
+        ))
+
     def test_model_hold_rolls_back_staged_work_and_uses_local_outbox(self):
         model = ScriptedModel(READS, WRITES + [('notify_owner', {'message': 'Please review the notice.'}),
                               ('place_hold', {'reason': 'Owner review requested.', 'evidence': 'A notice accompanies the bill.'})],
